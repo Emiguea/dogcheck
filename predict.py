@@ -192,56 +192,193 @@ class Predictor:
             print("-"*60)
 
 
-def predict_single_image(args):
+def predict_single_image_from_path(
+    image_path: str,
+    model_path: str = None,
+    classes_file: str = None,
+    top_k: int = config.TOP_K,
+    detailed: bool = True,
+    visualize: bool = False,
+    visualize_output: str = None
+) -> Dict:
+    """
+    单张图片预测核心函数 - 可被其他模块直接调用，不依赖sys.argv
+    
+    Args:
+        image_path: 图片路径
+        model_path: 模型路径
+        classes_file: 类别文件路径
+        top_k: Top-K预测数量
+        detailed: 是否显示详细结果
+        visualize: 是否可视化
+        visualize_output: 可视化输出路径
+    
+    Returns:
+        预测结果字典
+    """
     predictor = Predictor(
-        model_path=args.model_path,
-        classes_file=args.classes_file,
-        top_k=args.top_k
+        model_path=model_path,
+        classes_file=classes_file,
+        top_k=top_k
     )
     
-    result = predictor.predict_single(args.image_path)
-    predictor.print_result(result, detailed=args.detailed)
+    result = predictor.predict_single(image_path)
+    predictor.print_result(result, detailed=detailed)
     
-    if args.visualize:
-        save_path = args.visualize_output if args.visualize_output else None
+    if visualize:
+        save_path = visualize_output if visualize_output else None
         predictor.visualize_prediction(result, save_path=save_path)
     
     return result
 
 
-def predict_batch_images(args):
+def predict_images_from_list(
+    image_paths: List[str],
+    model_path: str = None,
+    classes_file: str = None,
+    top_k: int = config.TOP_K,
+    detailed: bool = True,
+    visualize: bool = False,
+    output_dir: str = None
+) -> List[Dict]:
+    """
+    批量图片预测核心函数 - 从图片列表预测 - 不依赖sys.argv
+    
+    Args:
+        image_paths: 图片路径列表
+        model_path: 模型路径
+        classes_file: 类别文件路径
+        top_k: Top-K预测数量
+        detailed: 是否显示详细结果
+        visualize: 是否可视化
+        output_dir: 可视化输出目录
+    
+    Returns:
+        预测结果列表
+    """
     predictor = Predictor(
-        model_path=args.model_path,
-        classes_file=args.classes_file,
-        top_k=args.top_k
+        model_path=model_path,
+        classes_file=classes_file,
+        top_k=top_k
     )
     
-    # 获取图像路径列表
-    if args.directory:
-        results = predictor.predict_directory(args.directory)
-    elif args.images:
-        results = predictor.predict_batch(args.images)
-    else:
-        print("Error: Must provide either --directory or --images")
-        return []
+    results = predictor.predict_batch(image_paths)
     
     # 打印结果
     for i, result in enumerate(results):
         print(f"\n{'='*60}")
         print(f"Result {i+1}/{len(results)}")
-        predictor.print_result(result, detailed=args.detailed)
+        predictor.print_result(result, detailed=detailed)
     
     # 如果指定了输出目录，保存可视化结果
-    if args.visualize and args.output_dir:
-        os.makedirs(args.output_dir, exist_ok=True)
+    if visualize and output_dir:
+        os.makedirs(output_dir, exist_ok=True)
         for i, result in enumerate(results):
             if 'error' not in result:
                 filename = os.path.basename(result['image_path'])
                 name, ext = os.path.splitext(filename)
-                save_path = os.path.join(args.output_dir, f"{name}_prediction.png")
+                save_path = os.path.join(output_dir, f"{name}_prediction.png")
                 predictor.visualize_prediction(result, save_path=save_path)
     
     return results
+
+
+def predict_images_from_directory(
+    directory_path: str,
+    model_path: str = None,
+    classes_file: str = None,
+    top_k: int = config.TOP_K,
+    detailed: bool = True,
+    visualize: bool = False,
+    output_dir: str = None,
+    extensions: Tuple[str, ...] = ('.jpg', '.jpeg', '.png', '.bmp')
+) -> List[Dict]:
+    """
+    目录图片预测核心函数 - 从目录预测所有图片 - 不依赖sys.argv
+    
+    Args:
+        directory_path: 目录路径
+        model_path: 模型路径
+        classes_file: 类别文件路径
+        top_k: Top-K预测数量
+        detailed: 是否显示详细结果
+        visualize: 是否可视化
+        output_dir: 可视化输出目录
+        extensions: 图片扩展名
+    
+    Returns:
+        预测结果列表
+    """
+    predictor = Predictor(
+        model_path=model_path,
+        classes_file=classes_file,
+        top_k=top_k
+    )
+    
+    results = predictor.predict_directory(directory_path, extensions=extensions)
+    
+    # 打印结果
+    for i, result in enumerate(results):
+        print(f"\n{'='*60}")
+        print(f"Result {i+1}/{len(results)}")
+        predictor.print_result(result, detailed=detailed)
+    
+    # 如果指定了输出目录，保存可视化结果
+    if visualize and output_dir:
+        os.makedirs(output_dir, exist_ok=True)
+        for i, result in enumerate(results):
+            if 'error' not in result:
+                filename = os.path.basename(result['image_path'])
+                name, ext = os.path.splitext(filename)
+                save_path = os.path.join(output_dir, f"{name}_prediction.png")
+                predictor.visualize_prediction(result, save_path=save_path)
+    
+    return results
+
+
+def predict_single_image(args):
+    """
+    命令行版本的单张图片预测 - 仅用于直接运行predict.py时使用
+    """
+    return predict_single_image_from_path(
+        image_path=args.image_path,
+        model_path=args.model_path,
+        classes_file=args.classes_file,
+        top_k=args.top_k,
+        detailed=args.detailed,
+        visualize=args.visualize,
+        visualize_output=args.visualize_output
+    )
+
+
+def predict_batch_images(args):
+    """
+    命令行版本的批量图片预测 - 仅用于直接运行predict.py时使用
+    """
+    # 获取图像路径列表
+    if args.directory:
+        return predict_images_from_directory(
+            directory_path=args.directory,
+            model_path=args.model_path,
+            classes_file=args.classes_file,
+            top_k=args.top_k,
+            detailed=args.detailed,
+            visualize=args.visualize,
+            output_dir=args.output_dir
+        )
+    elif args.images:
+        return predict_images_from_list(
+            image_paths=args.images,
+            model_path=args.model_path,
+            classes_file=args.classes_file,
+            top_k=args.top_k,
+            detailed=args.detailed,
+            visualize=args.visualize,
+            output_dir=args.output_dir
+        )
+    else:
+        print("Error: Must provide either --directory or --images")
+        return []
 
 
 def main():

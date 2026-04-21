@@ -23,6 +23,7 @@ class DogBreedModel:
         self.learning_rate = learning_rate
         self.dropout_rate = dropout_rate
         self.model = None
+        self.base_model = None
     
     def build_custom_cnn(self) -> Model:
         inputs = Input(shape=self.input_shape)
@@ -114,7 +115,7 @@ class DogBreedModel:
         return model
     
     def unfreeze_base_model(self, layers_to_unfreeze: int = 20):
-        if hasattr(self, 'base_model'):
+        if self.base_model is not None:
             self.base_model.trainable = True
             
             # 冻结前面的层，只解冻最后几层
@@ -125,9 +126,12 @@ class DogBreedModel:
         else:
             print("No base model found. This is not a transfer learning model.")
     
-    def compile_model(self, model: Model):
+    def compile_model(self, model: Model, learning_rate: float = None):
+        if learning_rate is None:
+            learning_rate = self.learning_rate
+        
         model.compile(
-            optimizer=Adam(learning_rate=self.learning_rate),
+            optimizer=Adam(learning_rate=learning_rate),
             loss='categorical_crossentropy',
             metrics=['accuracy', 'top_k_categorical_accuracy']
         )
@@ -138,7 +142,7 @@ class DogBreedModel:
         return self.model
     
     def save_model(self, filepath: str):
-        if self.model:
+        if self.model is not None:
             os.makedirs(os.path.dirname(filepath), exist_ok=True)
             self.model.save(filepath)
             print(f"Model saved to: {filepath}")
@@ -155,7 +159,7 @@ class DogBreedModel:
         return model
     
     def summary(self):
-        if self.model:
+        if self.model is not None:
             self.model.summary()
         else:
             print("No model built yet.")

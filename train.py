@@ -2,9 +2,10 @@ import os
 import argparse
 import numpy as np
 from datetime import datetime
+from typing import Dict, Any, Optional
 from tensorflow.keras.callbacks import (
     ModelCheckpoint, EarlyStopping, ReduceLROnPlateau,
-    TensorBoard, CSVLogger
+    CSVLogger
 )
 from tensorflow.keras.optimizers import Adam
 import matplotlib.pyplot as plt
@@ -54,7 +55,40 @@ def plot_training_history(history, save_path: str = None):
     plt.close()
 
 
-def train(args):
+def train_model(
+    train_dir: str = config.TRAIN_DIR,
+    test_dir: str = None,
+    validation_split: float = 0.2,
+    model_type: str = 'transfer',
+    base_model: str = 'mobilenetv2',
+    finetune: bool = True,
+    finetune_layers: int = 20,
+    epochs: int = config.EPOCHS,
+    batch_size: int = config.BATCH_SIZE,
+    learning_rate: float = config.LEARNING_RATE,
+    dropout_rate: float = config.DROPOUT_RATE,
+    image_size: tuple = config.IMAGE_SIZE
+) -> Dict[str, Any]:
+    """
+    核心训练函数 - 可被其他模块直接调用，不依赖sys.argv
+    
+    Args:
+        train_dir: 训练数据目录
+        test_dir: 测试数据目录（可选）
+        validation_split: 验证集比例
+        model_type: 模型类型 ('custom' 或 'transfer')
+        base_model: 迁移学习基础模型 ('mobilenetv2' 或 'resnet50')
+        finetune: 是否进行微调
+        finetune_layers: 微调的层数
+        epochs: 训练轮数
+        batch_size: 批次大小
+        learning_rate: 学习率
+        dropout_rate: Dropout率
+        image_size: 图像尺寸
+    
+    Returns:
+        包含训练结果的字典
+    """
     # 确保目录存在
     config.ensure_dirs()
     
@@ -63,15 +97,15 @@ def train(args):
     
     # 初始化数据加载器
     data_loader = DataLoader(
-        image_size=config.IMAGE_SIZE,
-        batch_size=args.batch_size
+        image_size=image_size,
+        batch_size=batch_size
     )
     
     # 加载训练和验证数据
     print("\nLoading training and validation data...")
     train_generator, val_generator = data_loader.create_train_generator(
-        train_dir=args.train_dir,
-        validation_split=args.validation_split
+        train_dir=train_dir,
+        validation_split=validation_split
     )
     
     num_classes = data_loader.num_classes
@@ -82,16 +116,16 @@ def train(args):
     # 初始化模型
     print("\nBuilding model...")
     dog_model = DogBreedModel(
-        input_shape=(*config.IMAGE_SIZE, 3),
+        input_shape=(*image_size, 3),
         num_classes=num_classes,
-        learning_rate=args.learning_rate,
-        dropout_rate=args.dropout_rate
+        learning_rate=learning_rate,
+        dropout_rate=dropout_rate
     )
     
     # 选择模型类型
-    if args.model_type == 'transfer':
-        model = dog_model.build_transfer_learning_model(base_model_name=args.base_model)
-        print(f"Using transfer learning with {args.base_model}")
+    if model_type == 'transfer':
+        model = dog_model.build_transfer_learning_model(base_model_name=base_model)
+        print(f"Using transfer learning with {base_model}")
     else:
         model = dog_model.build_custom_cnn()
         print("Using custom CNN model")
@@ -139,8 +173,11 @@ def train(args):
     )
     callbacks.append(csv_logger)
     
-    # 第一阶段训练（如果是迁移学习）
-    if args.model_type == 'transfer' and args.finetune:
+    # 训练历史
+    history = None
+    
+    # 第一阶段训练（如果是迁移学习且需要微调）
+    if model_type == 'transfer' and finetune:
         print("\n" + "="*50)
         print("Phase 1: Training top layers only")
         print("="*50)
@@ -148,7 +185,7 @@ def train(args):
         # 第一阶段训练
         history_phase1 = model.fit(
             train_generator,
-            epochs=args.epochs // 2,
+            epochs=epochs // 2,
             validation_data=val_generator,
             callbacks=callbacks,
             verbose=1
@@ -160,11 +197,11 @@ def train(args):
         print("="*50)
         
         # 解冻基础模型的最后几层
-        dog_model.unfreeze_base_model(layers_to_unfreeze=args.finetune_layers)
+        dog_model.unfreeze_base_model(layers_to_unfreeze=finetune_layers)
         
         # 使用更低的学习率重新编译
         model.compile(
-            optimizer=Adam(learning_rate=args.learning_rate / 10),
+            optimizer=Adam(learning_rate=learning_rate / 10),
             loss='categorical_crossentropy',
             metrics=['accuracy', 'top_k_categorical_accuracy']
         )
@@ -172,8 +209,8 @@ def train(args):
         # 第二阶段训练
         history_phase2 = model.fit(
             train_generator,
-            epochs=args.epochs,
-            initial_epoch=args.epochs // 2,
+            epochs=epochs,
+            initial_epoch=epochs // 2,
             validation_data=val_generator,
             callbacks=callbacks,
             verbose=1
@@ -191,7 +228,7 @@ def train(args):
         print("\nStarting training...")
         history = model.fit(
             train_generator,
-            epochs=args.epochs,
+            epochs=epochs,
             validation_data=val_generator,
             callbacks=callbacks,
             verbose=1
@@ -209,11 +246,19 @@ def train(args):
     plot_path = os.path.join(config.MODEL_DIR, f'training_history_{timestamp}.png')
     plot_training_history(history, save_path=plot_path)
     
+    # 测试集评估结果
+    test_results = None
+    
     # 在测试集上评估（如果有）
-    if args.test_dir and os.path.exists(args.test_dir):
+    if test_dir and os.path.exists(test_dir):
         print("\nEvaluating on test set...")
-        test_generator = data_loader.create_test_generator(test_dir=args.test_dir)
+        test_generator = data_loader.create_test_generator(test_dir=test_dir)
         test_loss, test_acc, test_top5_acc = model.evaluate(test_generator, verbose=1)
+        test_results = {
+            'loss': test_loss,
+            'accuracy': test_acc,
+            'top5_accuracy': test_top5_acc
+        }
         print(f"\nTest Results:")
         print(f"  Loss: {test_loss:.4f}")
         print(f"  Accuracy: {test_acc:.4f}")
@@ -224,9 +269,24 @@ def train(args):
     print("="*50)
     print(f"Final model saved to: {final_model_path}")
     print(f"Best model saved to: {best_model_path}")
+    
+    # 返回训练结果
+    return {
+        'final_model_path': final_model_path,
+        'best_model_path': best_model_path,
+        'checkpoint_path': checkpoint_path,
+        'plot_path': plot_path,
+        'timestamp': timestamp,
+        'num_classes': num_classes,
+        'history': history.history if hasattr(history, 'history') else None,
+        'test_results': test_results
+    }
 
 
 def main():
+    """
+    命令行入口函数 - 仅用于直接运行train.py时使用
+    """
     parser = argparse.ArgumentParser(description='Train a dog breed classification model')
     
     # 数据参数
@@ -246,6 +306,8 @@ def main():
                         help='Base model for transfer learning')
     parser.add_argument('--finetune', action='store_true', default=True,
                         help='Whether to fine-tune the transfer learning model')
+    parser.add_argument('--no-finetune', action='store_false', dest='finetune',
+                        help='Disable fine-tuning')
     parser.add_argument('--finetune_layers', type=int, default=20,
                         help='Number of layers to unfreeze for fine-tuning')
     
@@ -260,7 +322,21 @@ def main():
                         help='Dropout rate for regularization')
     
     args = parser.parse_args()
-    train(args)
+    
+    # 调用核心训练函数
+    train_model(
+        train_dir=args.train_dir,
+        test_dir=args.test_dir,
+        validation_split=args.validation_split,
+        model_type=args.model_type,
+        base_model=args.base_model,
+        finetune=args.finetune,
+        finetune_layers=args.finetune_layers,
+        epochs=args.epochs,
+        batch_size=args.batch_size,
+        learning_rate=args.learning_rate,
+        dropout_rate=args.dropout_rate
+    )
 
 
 if __name__ == '__main__':
