@@ -8,12 +8,56 @@ from tensorflow.keras.callbacks import (
     CSVLogger, Callback
 )
 from tensorflow.keras.optimizers import Adam
-import matplotlib.pyplot as plt
 from tqdm import tqdm
 
 import config
 from data_loader import DataLoader
 from model import DogBreedModel
+
+# ============================================================================
+# matplotlib后端设置 - 必须在导入pyplot之前设置
+# ============================================================================
+# 根据配置选择matplotlib后端
+# Agg: 非GUI后端（默认，最稳定，与tqdm兼容，只保存图像不显示窗口）
+# TkAgg: Tkinter GUI后端（需要tkinter，可显示窗口）
+# Qt5Agg: Qt5 GUI后端（需要PyQt5，可显示窗口）
+
+MATPLOTLIB_BACKEND = config.TRAIN_VISUALIZATION.get('matplotlib_backend', 'Agg')
+REALTIME_ENABLED = config.TRAIN_VISUALIZATION.get('realtime_enabled', False)
+
+# 如果启用实时可视化，尝试使用GUI后端
+if REALTIME_ENABLED:
+    # 尝试设置GUI后端
+    import matplotlib
+    try:
+        if MATPLOTLIB_BACKEND in ['TkAgg', 'Qt5Agg']:
+            matplotlib.use(MATPLOTLIB_BACKEND)
+            print(f"🖥️  Using matplotlib GUI backend: {MATPLOTLIB_BACKEND}")
+        else:
+            # 自动尝试可用的GUI后端
+            try:
+                matplotlib.use('TkAgg')
+                print("🖥️  Using matplotlib GUI backend: TkAgg")
+            except ImportError:
+                try:
+                    matplotlib.use('Qt5Agg')
+                    print("🖥️  Using matplotlib GUI backend: Qt5Agg")
+                except ImportError:
+                    matplotlib.use('Agg')
+                    print("⚠️  No GUI backend available, using Agg (no window will be shown)")
+                    REALTIME_ENABLED = False
+    except Exception as e:
+        matplotlib.use('Agg')
+        print(f"⚠️  Failed to set GUI backend: {e}")
+        REALTIME_ENABLED = False
+else:
+    # 非实时模式，使用Agg后端（最稳定）
+    import matplotlib
+    matplotlib.use('Agg')
+    print("📊  Training visualization: Save-only mode (no real-time window)")
+
+# 现在可以安全导入pyplot
+import matplotlib.pyplot as plt
 
 
 class TqdmTrainingProgress(Callback):
@@ -47,6 +91,10 @@ class TqdmTrainingProgress(Callback):
         print("🚀 Starting Model Training")
         print("="*60)
         print(f"Total epochs: {self.total_epochs}")
+        if REALTIME_ENABLED:
+            print(f"Visualization: Real-time mode (window will appear)")
+        else:
+            print(f"Visualization: Save-only mode (image saved after training)")
         print("="*60 + "\n")
         
         # 创建总的epoch进度条
@@ -144,17 +192,23 @@ class TqdmTrainingProgress(Callback):
 
 class DynamicTrainingVisualizer:
     """
-    动态训练可视化器 - 在训练过程中实时显示训练曲线
+    训练可视化器 - 支持实时显示和保存模式
     
-    特点：
-    - 与进度条共存
-    - 实时更新训练曲线
-    - 训练结束后保存完整的可视化图像
+    两种模式：
+    1. 实时模式 (realtime_enabled=True):
+       - 使用GUI后端（TkAgg/Qt5Agg）
+       - 每N个epoch更新一次窗口
+       - 需要安装tkinter或PyQt5
+       
+    2. 保存模式 (realtime_enabled=False, 默认):
+       - 使用Agg后端（非GUI）
+       - 只收集数据，训练结束后保存图像
+       - 最稳定，与tqdm完全兼容
     """
     
     def __init__(self, save_path: str = None, update_freq: int = 5):
         """
-        初始化动态可视化器
+        初始化可视化器
         
         Args:
             save_path: 保存图像的路径
@@ -170,13 +224,35 @@ class DynamicTrainingVisualizer:
         self.val_acc = []
         self.train_top5 = []
         self.val_top5 = []
+        self._figure_initialized = False
         
     def _init_figure(self):
-        """初始化图形"""
-        if self.fig is None:
-            plt.ion()  # 开启交互模式
-            self.fig, self.axes = plt.subplots(1, 3, figsize=(16, 5))
-            self.fig.suptitle('Training Progress - Real-time Visualization', fontsize=14, fontweight='bold')
+        """初始化图形（仅在实时模式下调用）"""
+        global REALTIME_ENABLED
+        
+        if self._figure_initialized:
+            return
+            
+        if REALTIME_ENABLED:
+            try:
+                # 创建图形
+                self.fig, self.axes = plt.subplots(1, 3, figsize=(16, 5))
+                self.fig.suptitle('Training Progress - Real-time Visualization', 
+                                 fontsize=14, fontweight='bold')
+                
+                # 显示窗口
+                plt.ion()  # 开启交互模式
+                plt.show(block=False)  # 非阻塞显示
+                
+                self._figure_initialized = True
+                print("🖼️  Real-time visualization window opened")
+            except Exception as e:
+                print(f"⚠️  Failed to open visualization window: {e}")
+                print("   Falling back to save-only mode")
+                REALTIME_ENABLED = False
+        else:
+            # 保存模式不需要初始化窗口
+            self._figure_initialized = True
             
     def update(self, epoch: int, logs: Dict):
         """
@@ -186,7 +262,7 @@ class DynamicTrainingVisualizer:
             epoch: 当前epoch
             logs: 训练指标字典
         """
-        # 收集数据
+        # 收集数据（无论什么模式都收集）
         if 'loss' in logs:
             self.train_loss.append(logs['loss'])
         if 'val_loss' in logs:
@@ -200,14 +276,34 @@ class DynamicTrainingVisualizer:
         if 'val_top_k_categorical_accuracy' in logs:
             self.val_top5.append(logs['val_top_k_categorical_accuracy'])
         
-        # 定期更新图形
-        if (epoch + 1) % self.update_freq == 0 or epoch == 0:
-            self._draw()
+        # 实时模式下定期更新窗口
+        if REALTIME_ENABLED and ((epoch + 1) % self.update_freq == 0 or epoch == 0):
+            self._draw_and_refresh()
     
-    def _draw(self):
-        """绘制图形"""
+    def _draw_and_refresh(self):
+        """绘制图形并刷新窗口（实时模式）"""
+        if not REALTIME_ENABLED:
+            return
+            
         self._init_figure()
+        if self.fig is None:
+            return
+            
+        self._plot_data()
         
+        # 刷新窗口 - 关键！使用plt.pause()而不是只draw()
+        try:
+            self.fig.canvas.draw()
+            self.fig.canvas.flush_events()
+            plt.pause(0.01)  # 短暂暂停让GUI事件循环处理刷新
+        except Exception as e:
+            print(f"⚠️  Warning: Failed to refresh visualization: {e}")
+    
+    def _plot_data(self):
+        """绘制数据到axes"""
+        if self.axes is None:
+            return
+            
         epochs = range(1, len(self.train_loss) + 1)
         
         # 子图1: 损失
@@ -252,22 +348,50 @@ class DynamicTrainingVisualizer:
         ax.set_ylim(0, 1)
         
         self.fig.tight_layout()
-        self.fig.canvas.draw()
-        self.fig.canvas.flush_events()
-        
+    
     def save_final(self):
         """保存最终的可视化图像"""
-        if self.fig is not None and self.save_path is not None:
-            plt.ioff()  # 关闭交互模式
-            self._draw()
-            plt.savefig(self.save_path, dpi=300, bbox_inches='tight')
+        if self.save_path is None:
+            return
+            
+        # 确保目录存在
+        os.makedirs(os.path.dirname(self.save_path), exist_ok=True)
+        
+        # 如果还没有创建图形，现在创建
+        if self.fig is None:
+            self.fig, self.axes = plt.subplots(1, 3, figsize=(16, 5))
+            self.fig.suptitle('Training Progress', fontsize=14, fontweight='bold')
+        
+        # 绘制最终数据
+        self._plot_data()
+        
+        # 保存图像
+        try:
+            dpi = config.TRAIN_VISUALIZATION.get('dpi', 300)
+            plt.savefig(self.save_path, dpi=dpi, bbox_inches='tight')
             print(f"\n📈 Training visualization saved to: {self.save_path}")
+        except Exception as e:
+            print(f"⚠️  Failed to save visualization: {e}")
+        
+        # 实时模式下保持窗口打开，等待用户关闭
+        if REALTIME_ENABLED and self.fig is not None:
+            try:
+                print("\n🖼️  Visualization window is open. Close the window to continue...")
+                plt.ioff()  # 关闭交互模式
+                plt.show(block=True)  # 阻塞等待用户关闭窗口
+            except Exception as e:
+                print(f"⚠️  Warning when showing final plot: {e}")
+        
+        # 清理
+        try:
             plt.close(self.fig)
+        except:
+            pass
 
 
 class VisualizationCallback(Callback):
     """
-    Keras回调，集成动态训练可视化器
+    Keras回调，集成训练可视化器
     """
     
     def __init__(self, save_path: str = None, update_freq: int = 5):
@@ -287,6 +411,14 @@ class VisualizationCallback(Callback):
 
 
 def plot_training_history(history, save_path: str = None):
+    """
+    绘制训练历史（用于训练结束后绘制）
+    
+    Args:
+        history: Keras训练历史对象
+        save_path: 保存路径
+    """
+    # 使用Agg后端绘制，不显示窗口
     fig, axes = plt.subplots(1, 3, figsize=(18, 5))
     
     # 准确率
@@ -320,7 +452,8 @@ def plot_training_history(history, save_path: str = None):
     plt.tight_layout()
     
     if save_path:
-        plt.savefig(save_path, dpi=300, bbox_inches='tight')
+        dpi = config.TRAIN_VISUALIZATION.get('dpi', 300)
+        plt.savefig(save_path, dpi=dpi, bbox_inches='tight')
         print(f"Training history plot saved to: {save_path}")
     
     plt.close()
@@ -415,13 +548,15 @@ def train_model(
     )
     callbacks.append(tqdm_callback)
     
-    # 添加动态可视化回调（训练过程中实时显示曲线）
-    plot_path = os.path.join(config.MODEL_DIR, f'training_history_{timestamp}.png')
-    viz_callback = VisualizationCallback(
-        save_path=plot_path,
-        update_freq=2  # 每2个epoch更新一次可视化
-    )
-    callbacks.append(viz_callback)
+    # 添加可视化回调
+    # 根据配置决定是否添加
+    if config.TRAIN_VISUALIZATION.get('save_enabled', True):
+        plot_path = os.path.join(config.MODEL_DIR, f'training_history_{timestamp}.png')
+        viz_callback = VisualizationCallback(
+            save_path=plot_path,
+            update_freq=config.TRAIN_VISUALIZATION.get('update_freq', 2)
+        )
+        callbacks.append(viz_callback)
     
     # 模型检查点
     checkpoint_path = os.path.join(config.MODEL_DIR, f'checkpoint_{timestamp}.h5')
@@ -430,7 +565,7 @@ def train_model(
         monitor='val_accuracy',
         save_best_only=True,
         mode='max',
-        verbose=0  # 关闭verbose，让进度条更清晰
+        verbose=0
     )
     callbacks.append(checkpoint)
     
@@ -439,7 +574,7 @@ def train_model(
         monitor='val_loss',
         patience=10,
         restore_best_weights=True,
-        verbose=0  # 关闭verbose
+        verbose=0
     )
     callbacks.append(early_stopping)
     
@@ -449,7 +584,7 @@ def train_model(
         factor=0.5,
         patience=5,
         min_lr=1e-7,
-        verbose=0  # 关闭verbose
+        verbose=0
     )
     callbacks.append(reduce_lr)
     
@@ -474,7 +609,7 @@ def train_model(
             epochs=epochs // 2,
             validation_data=val_generator,
             callbacks=callbacks,
-            verbose=0  # 关闭内置进度条，使用自定义的TQDM进度条
+            verbose=0
         )
         
         # 第二阶段：微调
@@ -517,7 +652,7 @@ def train_model(
             epochs=epochs,
             validation_data=val_generator,
             callbacks=callbacks,
-            verbose=0  # 使用自定义进度条
+            verbose=0
         )
     
     # 保存最终模型
@@ -527,10 +662,6 @@ def train_model(
     # 同时保存为best_model.h5方便使用
     best_model_path = config.BEST_MODEL_PATH
     dog_model.save_model(best_model_path)
-    
-    # 绘制训练历史
-    plot_path = os.path.join(config.MODEL_DIR, f'training_history_{timestamp}.png')
-    plot_training_history(history, save_path=plot_path)
     
     # 测试集评估结果
     test_results = None
@@ -561,7 +692,7 @@ def train_model(
         'final_model_path': final_model_path,
         'best_model_path': best_model_path,
         'checkpoint_path': checkpoint_path,
-        'plot_path': plot_path,
+        'plot_path': plot_path if 'plot_path' in locals() else None,
         'timestamp': timestamp,
         'num_classes': num_classes,
         'history': history.history if hasattr(history, 'history') else None,
@@ -607,7 +738,20 @@ def main():
     parser.add_argument('--dropout_rate', type=float, default=config.DROPOUT_RATE,
                         help='Dropout rate for regularization')
     
+    # 可视化参数
+    parser.add_argument('--realtime-viz', action='store_true',
+                        help='Enable real-time visualization window (requires GUI backend)')
+    parser.add_argument('--no-viz', action='store_true',
+                        help='Disable visualization completely')
+    
     args = parser.parse_args()
+    
+    # 覆盖配置中的可视化设置
+    if args.no_viz:
+        config.TRAIN_VISUALIZATION['save_enabled'] = False
+        config.TRAIN_VISUALIZATION['realtime_enabled'] = False
+    elif args.realtime_viz:
+        config.TRAIN_VISUALIZATION['realtime_enabled'] = True
     
     # 调用核心训练函数
     train_model(

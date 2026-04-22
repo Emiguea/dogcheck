@@ -75,6 +75,12 @@ def main():
     train_parser.add_argument('--dropout_rate', type=float, default=None,
                               help='Dropout rate for regularization')
     
+    # 可视化参数
+    train_parser.add_argument('--realtime-viz', action='store_true',
+                              help='Enable real-time visualization window (requires GUI backend like Tkinter)')
+    train_parser.add_argument('--no-viz', action='store_true',
+                              help='Disable visualization completely (no plot saved)')
+    
     # ========== predict命令 - 预测 ==========
     predict_parser = subparsers.add_parser('predict', help='Predict dog breed from images')
     predict_subparsers = predict_parser.add_subparsers(dest='predict_mode', help='Prediction mode')
@@ -148,8 +154,22 @@ def handle_train(args):
     """
     print("Starting training process...\n")
     
-    # 延迟导入，避免在不需要训练时加载tensorflow等 heavy 依赖
+    # 重要：必须在导入train模块之前设置可视化配置
+    # 因为train模块在导入时就会设置matplotlib后端
     import config
+    
+    # 处理可视化参数
+    if args.no_viz:
+        config.TRAIN_VISUALIZATION['save_enabled'] = False
+        config.TRAIN_VISUALIZATION['realtime_enabled'] = False
+        print("📊 Visualization: Disabled")
+    elif args.realtime_viz:
+        config.TRAIN_VISUALIZATION['realtime_enabled'] = True
+        print("🖥️  Visualization: Real-time mode (window will appear)")
+    else:
+        print("📊 Visualization: Save-only mode (image saved after training)")
+    
+    # 现在可以安全导入train模块
     from train import train_model
     
     # 构建参数字典 - 使用明确的参数值，不依赖全局状态
@@ -303,6 +323,16 @@ def handle_info():
     print(f"  - Color: {config.PROGRESS_BAR['colour']}")
     print(f"  - Unit: {config.PROGRESS_BAR['unit']}")
     
+    print(f"\n🆕 Training Visualization Configuration:")
+    viz_config = config.TRAIN_VISUALIZATION
+    print(f"  - Real-time Mode: {viz_config.get('realtime_enabled', False)} (default: OFF)")
+    print(f"  - Save Plot: {viz_config.get('save_enabled', True)}")
+    print(f"  - Update Frequency: Every {viz_config.get('update_freq', 2)} epochs")
+    print(f"  - Matplotlib Backend: {viz_config.get('matplotlib_backend', 'Agg')}")
+    print(f"  - Image DPI: {viz_config.get('dpi', 300)}")
+    print(f"\n  ⚠️  Real-time visualization requires GUI backend (TkAgg/Qt5Agg)")
+    print(f"      Use --realtime-viz flag to enable (may conflict with tqdm in some environments)")
+    
     print(f"\nData Augmentation Parameters:")
     for key, value in config.AUGMENTATION_PARAMS.items():
         print(f"  - {key}: {value}")
@@ -311,22 +341,26 @@ def handle_info():
     print("Usage Examples:")
     print("="*60)
     
-    print("\n1. Train a model:")
+    print("\n1. Train a model (default: save-only visualization):")
     print("   python main.py train --train_dir ./data/train --model_type transfer")
-    print("   (With real-time progress bars and dynamic visualization)")
+    print("   (With real-time progress bars, plot saved after training)")
     
-    print("\n2. Predict single image (single dog):")
+    print("\n2. Train with real-time visualization window:")
+    print("   python main.py train --train_dir ./data/train --realtime-viz")
+    print("   (Requires GUI backend like Tkinter, may conflict with tqdm)")
+    
+    print("\n3. Train without any visualization:")
+    print("   python main.py train --train_dir ./data/train --no-viz")
+    
+    print("\n4. Predict single image (single dog):")
     print("   python main.py predict single path/to/image.jpg --visualize")
     
-    print("\n3. Predict single image (multi-dog detection):")
+    print("\n5. Predict single image (multi-dog detection):")
     print("   python main.py predict single path/to/image.jpg --multi_dog --visualize")
     print("   (Detects and identifies multiple dogs in one image using YOLOv8)")
     
-    print("\n4. Predict batch images from directory:")
+    print("\n6. Predict batch images from directory:")
     print("   python main.py predict batch --directory ./data/test --output_dir ./output")
-    
-    print("\n5. Predict batch images with multi-dog detection:")
-    print("   python main.py predict batch --directory ./data/test --multi_dog --output_dir ./output")
     
     print("\n" + "="*60)
     print("🆕 New Features Summary:")

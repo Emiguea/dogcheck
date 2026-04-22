@@ -71,12 +71,25 @@ PROGRESS_BAR = {
 
 # ========== 训练可视化配置 ==========
 TRAIN_VISUALIZATION = {
-    'enabled': True,  # 是否启用训练可视化
-    'realtime_display': True,  # 是否实时显示图形窗口（需要GUI环境）
-    'update_freq': 2,  # 每多少个epoch更新一次可视化
-    'save_final': True,  # 是否保存最终的可视化图像
-    'figure_size': (16, 5),  # 图形尺寸
-    'dpi': 300,  # 保存图像的DPI
+    # 是否启用实时可视化（会弹出matplotlib窗口）
+    # 注意：某些环境下实时可视化可能与tqdm进度条冲突
+    'realtime_enabled': False,  # 默认关闭，避免冲突
+    
+    # 更新频率（每多少个epoch更新一次可视化）
+    'update_freq': 2,
+    
+    # 是否在训练结束后保存可视化图像
+    'save_enabled': True,
+    
+    # matplotlib后端设置
+    # 'auto': 自动选择（可能不显示窗口）
+    # 'TkAgg': 使用Tkinter后端（需要安装tkinter）
+    # 'Qt5Agg': 使用Qt5后端（需要安装PyQt5）
+    # 'Agg': 非GUI后端（只保存图像，不显示窗口）
+    'matplotlib_backend': 'Agg',
+    
+    # 可视化图像DPI
+    'dpi': 300,
 }
 
 # 确保必要的目录存在
