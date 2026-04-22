@@ -38,6 +38,37 @@ TOP_K = 5
 # 类别文件路径
 CLASSES_FILE = os.path.join(MODEL_DIR, 'classes.txt')
 
+# ========== 多狗检测相关配置 ==========
+# YOLOv8目标检测模型配置
+YOLO_MODEL_NAME = 'yolov8n.pt'  # 使用nano版本，速度快
+YOLO_CONFIDENCE_THRESHOLD = 0.25  # 检测置信度阈值
+YOLO_IOU_THRESHOLD = 0.45  # NMS的IOU阈值
+
+# COCO数据集中狗的类别ID（YOLOv8使用的COCO类别）
+DOG_CLASS_IDS = [16]  # COCO数据集中类别16是'dog'
+
+# 多狗检测时，裁剪区域的扩展比例（避免裁剪太近）
+DETECTION_CROP_PADDING = 0.1  # 10%的padding
+
+# 多狗检测可视化配置
+MULTI_DOG_VISUALIZE = {
+    'show_labels': True,  # 显示标签
+    'show_confidence': True,  # 显示置信度
+    'box_color': (0, 255, 0),  # 框颜色（RGB）
+    'text_color': (255, 255, 255),  # 文字颜色
+    'box_thickness': 2,  # 框线条粗细
+    'font_scale': 0.6,  # 字体大小
+}
+
+# ========== 进度条配置 ==========
+PROGRESS_BAR = {
+    'enabled': True,  # 是否启用进度条
+    'leave': True,  # 完成后是否保留进度条
+    'ncols': 80,  # 进度条宽度
+    'unit': 'img',  # 单位
+    'colour': 'green',  # 进度条颜色
+}
+
 # 确保必要的目录存在
 def ensure_dirs():
     for dir_path in [DATA_DIR, MODEL_DIR, TRAIN_DIR, VALID_DIR, TEST_DIR]:

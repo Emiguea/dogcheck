@@ -16,6 +16,9 @@ def print_banner():
 ║  • Multi-level Feature Extraction                             ║
 ║  • Single & Batch Image Prediction                            ║
 ║  • Top-5 Confidence Results                                   ║
+║  • 🆕 Multi-Dog Detection (YOLOv8)                            ║
+║  • 🆕 Real-time Progress Bars (tqdm)                         ║
+║  • 🆕 Dynamic Training Visualization                          ║
 ╚════════════════════════════════════════════════════════════╝
 """
     print(banner)
@@ -91,6 +94,8 @@ def main():
                                help='Visualize the prediction results')
     single_parser.add_argument('--visualize_output', type=str, default=None,
                                help='Path to save the visualization image')
+    single_parser.add_argument('--multi_dog', action='store_true', default=False,
+                               help='Enable multi-dog detection (detect multiple dogs in one image using YOLOv8)')
     
     # --- 批量预测 ---
     batch_parser = predict_subparsers.add_parser('batch', help='Predict breed for multiple images')
@@ -109,6 +114,8 @@ def main():
                               help='Visualize the prediction results')
     batch_parser.add_argument('--output_dir', type=str, default=None,
                               help='Directory to save visualization results')
+    batch_parser.add_argument('--multi_dog', action='store_true', default=False,
+                               help='Enable multi-dog detection (detect multiple dogs in one image using YOLOv8)')
     
     # ========== info命令 - 显示系统信息 ==========
     info_parser = subparsers.add_parser('info', help='Show system information and configuration')
@@ -208,6 +215,12 @@ def handle_predict(args):
     common_kwargs['detailed'] = not args.no_detailed
     common_kwargs['visualize'] = args.visualize
     
+    # 添加多狗检测参数
+    if hasattr(args, 'multi_dog'):
+        common_kwargs['multi_dog'] = args.multi_dog
+        if args.multi_dog:
+            print("🐕 Multi-dog detection mode enabled (using YOLOv8)")
+    
     # 根据预测模式调用不同的核心函数
     if args.predict_mode == 'single':
         # 单张图片预测
@@ -278,6 +291,18 @@ def handle_info():
     print(f"\nPrediction Configuration:")
     print(f"  - Top-K Predictions: {config.TOP_K}")
     
+    print(f"\n🆕 Multi-Dog Detection Configuration (YOLOv8):")
+    print(f"  - YOLO Model: {config.YOLO_MODEL_NAME}")
+    print(f"  - Confidence Threshold: {config.YOLO_CONFIDENCE_THRESHOLD}")
+    print(f"  - IOU Threshold: {config.YOLO_IOU_THRESHOLD}")
+    print(f"  - Dog Class IDs (COCO): {config.DOG_CLASS_IDS}")
+    print(f"  - Crop Padding: {config.DETECTION_CROP_PADDING * 100}%")
+    
+    print(f"\n🆕 Progress Bar Configuration:")
+    print(f"  - Enabled: {config.PROGRESS_BAR['enabled']}")
+    print(f"  - Color: {config.PROGRESS_BAR['colour']}")
+    print(f"  - Unit: {config.PROGRESS_BAR['unit']}")
+    
     print(f"\nData Augmentation Parameters:")
     for key, value in config.AUGMENTATION_PARAMS.items():
         print(f"  - {key}: {value}")
@@ -285,12 +310,42 @@ def handle_info():
     print("\n" + "="*60)
     print("Usage Examples:")
     print("="*60)
+    
     print("\n1. Train a model:")
     print("   python main.py train --train_dir ./data/train --model_type transfer")
-    print("\n2. Predict single image:")
+    print("   (With real-time progress bars and dynamic visualization)")
+    
+    print("\n2. Predict single image (single dog):")
     print("   python main.py predict single path/to/image.jpg --visualize")
-    print("\n3. Predict batch images from directory:")
+    
+    print("\n3. Predict single image (multi-dog detection):")
+    print("   python main.py predict single path/to/image.jpg --multi_dog --visualize")
+    print("   (Detects and identifies multiple dogs in one image using YOLOv8)")
+    
+    print("\n4. Predict batch images from directory:")
     print("   python main.py predict batch --directory ./data/test --output_dir ./output")
+    
+    print("\n5. Predict batch images with multi-dog detection:")
+    print("   python main.py predict batch --directory ./data/test --multi_dog --output_dir ./output")
+    
+    print("\n" + "="*60)
+    print("🆕 New Features Summary:")
+    print("="*60)
+    print("\n1. Multi-Dog Detection (--multi_dog):")
+    print("   - Uses YOLOv8 to detect multiple dogs in a single image")
+    print("   - Each detected dog is individually identified for breed")
+    print("   - Shows bounding boxes and confidence for each dog")
+    
+    print("\n2. Real-time Progress Bars:")
+    print("   - Training: Shows epoch and batch progress with tqdm")
+    print("   - Prediction: Shows image processing progress")
+    print("   - Multi-dog: Shows individual dog identification progress")
+    
+    print("\n3. Dynamic Training Visualization:")
+    print("   - Real-time plotting of loss and accuracy curves")
+    print("   - Updates every few epochs during training")
+    print("   - Saves final visualization to models/ directory")
+    
     print("\n" + "="*60)
     print("\n⚠️  Important Design Improvement:")
     print("   - This version no longer modifies sys.argv globally")

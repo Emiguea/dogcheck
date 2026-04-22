@@ -5,14 +5,285 @@ from datetime import datetime
 from typing import Dict, Any, Optional
 from tensorflow.keras.callbacks import (
     ModelCheckpoint, EarlyStopping, ReduceLROnPlateau,
-    CSVLogger
+    CSVLogger, Callback
 )
 from tensorflow.keras.optimizers import Adam
 import matplotlib.pyplot as plt
+from tqdm import tqdm
 
 import config
 from data_loader import DataLoader
 from model import DogBreedModel
+
+
+class TqdmTrainingProgress(Callback):
+    """
+    自定义Keras回调，使用tqdm显示训练进度条
+    
+    特点：
+    - 显示每个epoch的进度条
+    - 显示实时的训练指标
+    - 与验证进度条共存
+    """
+    
+    def __init__(self, total_epochs: int, show_epoch_progress: bool = True):
+        """
+        初始化进度条回调
+        
+        Args:
+            total_epochs: 总的训练轮数
+            show_epoch_progress: 是否显示每个epoch内部的进度条
+        """
+        super().__init__()
+        self.total_epochs = total_epochs
+        self.show_epoch_progress = show_epoch_progress
+        self.epoch_pbar = None
+        self.batch_pbar = None
+        self.current_epoch = 0
+        
+    def on_train_begin(self, logs=None):
+        """训练开始时调用"""
+        print("\n" + "="*60)
+        print("🚀 Starting Model Training")
+        print("="*60)
+        print(f"Total epochs: {self.total_epochs}")
+        print("="*60 + "\n")
+        
+        # 创建总的epoch进度条
+        self.epoch_pbar = tqdm(
+            total=self.total_epochs,
+            desc="Training Progress",
+            unit="epoch",
+            leave=True,
+            ncols=config.PROGRESS_BAR['ncols'],
+            colour=config.PROGRESS_BAR['colour'],
+            position=0
+        )
+    
+    def on_epoch_begin(self, epoch, logs=None):
+        """每个epoch开始时调用"""
+        self.current_epoch = epoch
+        
+        if self.show_epoch_progress:
+            # 计算每轮的批次数
+            if hasattr(self.model, 'fit_history') and hasattr(self.model.fit_generator, 'samples'):
+                total_batches = np.ceil(self.model.fit_generator.samples / self.model.fit_generator.batch_size)
+            else:
+                total_batches = None
+            
+            # 创建batch进度条
+            self.batch_pbar = tqdm(
+                total=total_batches,
+                desc=f"Epoch {epoch+1}/{self.total_epochs}",
+                unit="batch",
+                leave=False,
+                ncols=config.PROGRESS_BAR['ncols'] - 10,
+                colour='cyan',
+                position=1
+            )
+    
+    def on_batch_end(self, batch, logs=None):
+        """每个batch结束时调用"""
+        if self.batch_pbar is not None:
+            self.batch_pbar.update(1)
+            
+            # 更新进度条后缀显示实时指标
+            if logs:
+                metrics_str = []
+                for key, value in logs.items():
+                    if key in ['loss', 'accuracy', 'top_k_categorical_accuracy']:
+                        metrics_str.append(f"{key}: {value:.4f}")
+                if metrics_str:
+                    self.batch_pbar.set_postfix_str(" | ".join(metrics_str))
+    
+    def on_epoch_end(self, epoch, logs=None):
+        """每个epoch结束时调用"""
+        # 关闭batch进度条
+        if self.batch_pbar is not None:
+            self.batch_pbar.close()
+            self.batch_pbar = None
+        
+        # 更新epoch进度条
+        if self.epoch_pbar is not None:
+            self.epoch_pbar.update(1)
+            
+            # 显示epoch指标
+            if logs:
+                metrics = []
+                for key in ['loss', 'accuracy', 'val_loss', 'val_accuracy']:
+                    if key in logs:
+                        metrics.append(f"{key}: {logs[key]:.4f}")
+                if metrics:
+                    self.epoch_pbar.set_postfix_str(" | ".join(metrics))
+        
+        # 打印epoch摘要
+        print(f"\n📊 Epoch {epoch+1}/{self.total_epochs} Summary:")
+        if logs:
+            for key in ['loss', 'accuracy', 'top_k_categorical_accuracy']:
+                if key in logs:
+                    print(f"   Train {key}: {logs[key]:.4f}")
+            for key in ['val_loss', 'val_accuracy', 'val_top_k_categorical_accuracy']:
+                if key in logs:
+                    print(f"   Valid {key}: {logs[key]:.4f}")
+    
+    def on_train_end(self, logs=None):
+        """训练结束时调用"""
+        # 关闭所有进度条
+        if self.epoch_pbar is not None:
+            self.epoch_pbar.close()
+            self.epoch_pbar = None
+        
+        if self.batch_pbar is not None:
+            self.batch_pbar.close()
+            self.batch_pbar = None
+        
+        print("\n" + "="*60)
+        print("✅ Training Completed!")
+        print("="*60)
+
+
+class DynamicTrainingVisualizer:
+    """
+    动态训练可视化器 - 在训练过程中实时显示训练曲线
+    
+    特点：
+    - 与进度条共存
+    - 实时更新训练曲线
+    - 训练结束后保存完整的可视化图像
+    """
+    
+    def __init__(self, save_path: str = None, update_freq: int = 5):
+        """
+        初始化动态可视化器
+        
+        Args:
+            save_path: 保存图像的路径
+            update_freq: 图像更新频率（每多少个epoch更新一次）
+        """
+        self.save_path = save_path
+        self.update_freq = update_freq
+        self.fig = None
+        self.axes = None
+        self.train_loss = []
+        self.val_loss = []
+        self.train_acc = []
+        self.val_acc = []
+        self.train_top5 = []
+        self.val_top5 = []
+        
+    def _init_figure(self):
+        """初始化图形"""
+        if self.fig is None:
+            plt.ion()  # 开启交互模式
+            self.fig, self.axes = plt.subplots(1, 3, figsize=(16, 5))
+            self.fig.suptitle('Training Progress - Real-time Visualization', fontsize=14, fontweight='bold')
+            
+    def update(self, epoch: int, logs: Dict):
+        """
+        更新可视化数据
+        
+        Args:
+            epoch: 当前epoch
+            logs: 训练指标字典
+        """
+        # 收集数据
+        if 'loss' in logs:
+            self.train_loss.append(logs['loss'])
+        if 'val_loss' in logs:
+            self.val_loss.append(logs['val_loss'])
+        if 'accuracy' in logs:
+            self.train_acc.append(logs['accuracy'])
+        if 'val_accuracy' in logs:
+            self.val_acc.append(logs['val_accuracy'])
+        if 'top_k_categorical_accuracy' in logs:
+            self.train_top5.append(logs['top_k_categorical_accuracy'])
+        if 'val_top_k_categorical_accuracy' in logs:
+            self.val_top5.append(logs['val_top_k_categorical_accuracy'])
+        
+        # 定期更新图形
+        if (epoch + 1) % self.update_freq == 0 or epoch == 0:
+            self._draw()
+    
+    def _draw(self):
+        """绘制图形"""
+        self._init_figure()
+        
+        epochs = range(1, len(self.train_loss) + 1)
+        
+        # 子图1: 损失
+        ax = self.axes[0]
+        ax.clear()
+        if self.train_loss:
+            ax.plot(epochs, self.train_loss, 'b-', label='Training Loss', linewidth=2)
+        if self.val_loss:
+            ax.plot(epochs, self.val_loss, 'r-', label='Validation Loss', linewidth=2)
+        ax.set_title('Model Loss', fontsize=12, fontweight='bold')
+        ax.set_xlabel('Epoch')
+        ax.set_ylabel('Loss')
+        ax.legend()
+        ax.grid(True, alpha=0.3)
+        
+        # 子图2: 准确率
+        ax = self.axes[1]
+        ax.clear()
+        if self.train_acc:
+            ax.plot(epochs, self.train_acc, 'b-', label='Training Accuracy', linewidth=2)
+        if self.val_acc:
+            ax.plot(epochs, self.val_acc, 'r-', label='Validation Accuracy', linewidth=2)
+        ax.set_title('Model Accuracy', fontsize=12, fontweight='bold')
+        ax.set_xlabel('Epoch')
+        ax.set_ylabel('Accuracy')
+        ax.legend()
+        ax.grid(True, alpha=0.3)
+        ax.set_ylim(0, 1)
+        
+        # 子图3: Top-5准确率
+        ax = self.axes[2]
+        ax.clear()
+        if self.train_top5:
+            ax.plot(epochs, self.train_top5, 'b-', label='Training Top-5', linewidth=2)
+        if self.val_top5:
+            ax.plot(epochs, self.val_top5, 'r-', label='Validation Top-5', linewidth=2)
+        ax.set_title('Top-5 Accuracy', fontsize=12, fontweight='bold')
+        ax.set_xlabel('Epoch')
+        ax.set_ylabel('Accuracy')
+        ax.legend()
+        ax.grid(True, alpha=0.3)
+        ax.set_ylim(0, 1)
+        
+        self.fig.tight_layout()
+        self.fig.canvas.draw()
+        self.fig.canvas.flush_events()
+        
+    def save_final(self):
+        """保存最终的可视化图像"""
+        if self.fig is not None and self.save_path is not None:
+            plt.ioff()  # 关闭交互模式
+            self._draw()
+            plt.savefig(self.save_path, dpi=300, bbox_inches='tight')
+            print(f"\n📈 Training visualization saved to: {self.save_path}")
+            plt.close(self.fig)
+
+
+class VisualizationCallback(Callback):
+    """
+    Keras回调，集成动态训练可视化器
+    """
+    
+    def __init__(self, save_path: str = None, update_freq: int = 5):
+        super().__init__()
+        self.visualizer = DynamicTrainingVisualizer(save_path=save_path, update_freq=update_freq)
+        self.current_epoch = 0
+        
+    def on_epoch_end(self, epoch, logs=None):
+        """每个epoch结束时更新可视化"""
+        self.current_epoch = epoch
+        if logs:
+            self.visualizer.update(epoch, logs)
+            
+    def on_train_end(self, logs=None):
+        """训练结束时保存最终可视化"""
+        self.visualizer.save_final()
 
 
 def plot_training_history(history, save_path: str = None):
@@ -137,6 +408,21 @@ def train_model(
     # 创建回调函数
     callbacks = []
     
+    # 添加TQDM进度条回调
+    tqdm_callback = TqdmTrainingProgress(
+        total_epochs=epochs,
+        show_epoch_progress=True
+    )
+    callbacks.append(tqdm_callback)
+    
+    # 添加动态可视化回调（训练过程中实时显示曲线）
+    plot_path = os.path.join(config.MODEL_DIR, f'training_history_{timestamp}.png')
+    viz_callback = VisualizationCallback(
+        save_path=plot_path,
+        update_freq=2  # 每2个epoch更新一次可视化
+    )
+    callbacks.append(viz_callback)
+    
     # 模型检查点
     checkpoint_path = os.path.join(config.MODEL_DIR, f'checkpoint_{timestamp}.h5')
     checkpoint = ModelCheckpoint(
@@ -144,7 +430,7 @@ def train_model(
         monitor='val_accuracy',
         save_best_only=True,
         mode='max',
-        verbose=1
+        verbose=0  # 关闭verbose，让进度条更清晰
     )
     callbacks.append(checkpoint)
     
@@ -153,7 +439,7 @@ def train_model(
         monitor='val_loss',
         patience=10,
         restore_best_weights=True,
-        verbose=1
+        verbose=0  # 关闭verbose
     )
     callbacks.append(early_stopping)
     
@@ -163,7 +449,7 @@ def train_model(
         factor=0.5,
         patience=5,
         min_lr=1e-7,
-        verbose=1
+        verbose=0  # 关闭verbose
     )
     callbacks.append(reduce_lr)
     
@@ -182,13 +468,13 @@ def train_model(
         print("Phase 1: Training top layers only")
         print("="*50)
         
-        # 第一阶段训练
+        # 第一阶段训练 - 使用verbose=0，让自定义进度条工作
         history_phase1 = model.fit(
             train_generator,
             epochs=epochs // 2,
             validation_data=val_generator,
             callbacks=callbacks,
-            verbose=1
+            verbose=0  # 关闭内置进度条，使用自定义的TQDM进度条
         )
         
         # 第二阶段：微调
@@ -213,7 +499,7 @@ def train_model(
             initial_epoch=epochs // 2,
             validation_data=val_generator,
             callbacks=callbacks,
-            verbose=1
+            verbose=0
         )
         
         # 合并训练历史
@@ -231,7 +517,7 @@ def train_model(
             epochs=epochs,
             validation_data=val_generator,
             callbacks=callbacks,
-            verbose=1
+            verbose=0  # 使用自定义进度条
         )
     
     # 保存最终模型
