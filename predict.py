@@ -10,6 +10,7 @@ from tqdm import tqdm
 import config
 from data_loader import DataLoader
 from model import DogBreedModel
+from history_manager import save_prediction_to_history, get_db_manager
 
 
 class DogDetector:
@@ -175,7 +176,8 @@ class Predictor:
                  top_k: int = config.TOP_K,
                  enable_multi_dog: bool = False,
                  yolo_model_name: str = config.YOLO_MODEL_NAME,
-                 confidence_threshold: float = config.YOLO_CONFIDENCE_THRESHOLD):
+                 confidence_threshold: float = config.YOLO_CONFIDENCE_THRESHOLD,
+                 save_history: bool = True):
         """
         初始化预测器
         
@@ -187,6 +189,7 @@ class Predictor:
             enable_multi_dog: 是否启用多狗检测
             yolo_model_name: YOLO模型名称
             confidence_threshold: 检测置信度阈值
+            save_history: 是否保存预测历史到数据库
         """
         if model_path is None:
             model_path = config.BEST_MODEL_PATH
@@ -199,6 +202,10 @@ class Predictor:
         
         if not os.path.exists(classes_file):
             raise FileNotFoundError(f"Classes file not found: {classes_file}")
+        
+        # 保存模型路径（用于历史记录）
+        self.model_path = model_path
+        self.save_history = save_history
         
         # 加载模型
         print(f"Loading model from: {model_path}")
@@ -258,7 +265,7 @@ class Predictor:
             multi_dog: 是否启用多狗检测（覆盖初始化时的设置）
             
         Returns:
-            预测结果字典
+            预测结果字典，包含prediction_id（如果保存了历史）
         """
         if not os.path.exists(image_path):
             raise FileNotFoundError(f"Image not found: {image_path}")
@@ -266,10 +273,76 @@ class Predictor:
         # 决定是否使用多狗检测
         use_multi_dog = multi_dog if multi_dog is not None else self.enable_multi_dog
         
+        # 执行预测
         if use_multi_dog and self.dog_detector is not None:
-            return self._predict_multi_dog(image_path)
+            result = self._predict_multi_dog(image_path)
         else:
-            return self._predict_single_dog(image_path)
+            result = self._predict_single_dog(image_path)
+        
+        # 保存历史记录到数据库（如果启用）
+        if self.save_history:
+            prediction_id = self._save_to_history(result, use_multi_dog)
+            if prediction_id:
+                result['prediction_id'] = prediction_id
+        
+        return result
+    
+    def _save_to_history(self, result: Dict, multi_dog_enabled: bool) -> Optional[int]:
+        """
+        保存预测结果到历史记录数据库
+        
+        Args:
+            result: 预测结果字典
+            multi_dog_enabled: 是否启用了多狗检测
+            
+        Returns:
+            prediction_id或None
+        """
+        try:
+            # 准备狗预测结果的格式（用于数据库保存）
+            dog_results = []
+            
+            for dog in result.get('dogs', []):
+                # 转换边界框格式
+                bbox = dog.get('bbox')
+                bbox_dict = {}
+                if bbox and isinstance(bbox, list) and len(bbox) == 4:
+                    bbox_dict = {
+                        'x1': float(bbox[0]),
+                        'y1': float(bbox[1]),
+                        'x2': float(bbox[2]),
+                        'y2': float(bbox[3])
+                    }
+                
+                # 获取Top预测
+                top_pred = dog.get('top_prediction', {})
+                
+                dog_result = {
+                    'predicted_breed': top_pred.get('breed', 'Unknown'),
+                    'confidence': top_pred.get('confidence', 0.0),
+                    'detection_confidence': dog.get('detection_confidence', 1.0),
+                    'bbox': bbox_dict if bbox_dict else None,
+                    'top_predictions': dog.get('predictions', [])
+                }
+                dog_results.append(dog_result)
+            
+            # 保存到数据库
+            prediction_id = save_prediction_to_history(
+                image_path=result['image_path'],
+                model_used=self.model_path,
+                multi_dog_enabled=multi_dog_enabled,
+                dog_results=dog_results
+            )
+            
+            if prediction_id:
+                print(f"\n💾 Prediction saved to history (ID: {prediction_id})")
+                print("   Use this ID to provide feedback if the prediction is wrong")
+            
+            return prediction_id
+            
+        except Exception as e:
+            print(f"\n⚠️ Warning: Failed to save prediction to history: {e}")
+            return None
     
     def _predict_single_dog(self, image_path: str) -> Dict:
         """

@@ -92,9 +92,45 @@ TRAIN_VISUALIZATION = {
     'dpi': 300,
 }
 
+# ========== SQLite历史记录和反馈配置 ==========
+# 数据库文件路径
+DB_DIR = os.path.join(BASE_DIR, 'db')
+DB_PATH = os.path.join(DB_DIR, 'dogcheck.db')
+
+# 反馈数据存储目录（用于存储用户标记的错误样本）
+FEEDBACK_DATA_DIR = os.path.join(DATA_DIR, 'feedback')
+
+# 历史记录配置
+HISTORY_CONFIG = {
+    # 是否保存预测历史
+    'save_predictions': True,
+    
+    # 每次预测保存的最大数量（用于去重）
+    'max_similar_predictions': 5,
+    
+    # 图片哈希算法（用于去重）
+    'hash_algorithm': 'md5',
+}
+
+# 反馈类型定义
+FEEDBACK_TYPES = {
+    'wrong_breed': '品种预测错误',      # 用户认为预测品种错误
+    'false_positive': '错误检测',         # 没有狗被错误检测为有狗
+    'false_negative': '漏检',           # 有狗但没有检测到
+    'other': '其他问题',
+}
+
+# 反馈状态
+FEEDBACK_STATUS = {
+    'pending': '待处理',
+    'reviewed': '已审核',
+    'used_for_training': '已用于训练',
+    'rejected': '已拒绝',
+}
+
 # 确保必要的目录存在
 def ensure_dirs():
-    for dir_path in [DATA_DIR, MODEL_DIR, TRAIN_DIR, VALID_DIR, TEST_DIR]:
+    for dir_path in [DATA_DIR, MODEL_DIR, TRAIN_DIR, VALID_DIR, TEST_DIR, DB_DIR, FEEDBACK_DATA_DIR]:
         if not os.path.exists(dir_path):
             os.makedirs(dir_path)
             print(f"Created directory: {dir_path}")
