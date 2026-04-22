@@ -69,6 +69,16 @@ PROGRESS_BAR = {
     'colour': 'green',  # 进度条颜色
 }
 
+# ========== 训练可视化配置 ==========
+TRAIN_VISUALIZATION = {
+    'enabled': True,  # 是否启用训练可视化
+    'realtime_display': True,  # 是否实时显示图形窗口（需要GUI环境）
+    'update_freq': 2,  # 每多少个epoch更新一次可视化
+    'save_final': True,  # 是否保存最终的可视化图像
+    'figure_size': (16, 5),  # 图形尺寸
+    'dpi': 300,  # 保存图像的DPI
+}
+
 # 确保必要的目录存在
 def ensure_dirs():
     for dir_path in [DATA_DIR, MODEL_DIR, TRAIN_DIR, VALID_DIR, TEST_DIR]:
