@@ -930,9 +930,9 @@ def handle_preprocess(args):
             print("="*70)
             print(f"  Shape: {tensor.shape}")
             print(f"  Data Type: {tensor.dtype}")
-            print(f"  Value Range: [{np.min(tensor):.4f}, {np.max(tensor):.4f}]")
-            print(f"  Mean: {np.mean(tensor):.4f}")
-            print(f"  Std: {np.std(tensor):.4f}")
+            print(f"  Value Range: [{tensor.min():.4f}, {tensor.max():.4f}]")
+            print(f"  Mean: {tensor.mean():.4f}")
+            print(f"  Std: {tensor.std():.4f}")
         
         # 执行可视化
         print(f"\n{'='*70}")
