@@ -26,92 +26,49 @@ def safe_write(msg: str):
 
 
 # ============================================================================
-# matplotlib后端设置 - 必须在导入pyplot之前设置
+# matplotlib设置 - 使用非GUI后端，完全避免阻塞
 # ============================================================================
-# 默认使用Agg后端（非GUI），避免与tqdm冲突
-# 实时可视化需要GUI后端，但可能与终端输出冲突
+# 重要：必须在导入pyplot之前设置后端
+# 使用Agg后端（非GUI），这样plt.show()和plt.pause()都不会阻塞
 
-MATPLOTLIB_BACKEND = config.TRAIN_VISUALIZATION.get('matplotlib_backend', 'Agg')
-REALTIME_ENABLED = config.TRAIN_VISUALIZATION.get('realtime_enabled', False)
-
-# 警告：实时可视化可能与tqdm进度条冲突
-if REALTIME_ENABLED:
-    import matplotlib
-    try:
-        if MATPLOTLIB_BACKEND in ['TkAgg', 'Qt5Agg']:
-            matplotlib.use(MATPLOTLIB_BACKEND)
-            safe_write(f"⚠️  Warning: Real-time visualization may conflict with tqdm progress bars")
-            safe_write(f"🖥️  Using matplotlib GUI backend: {MATPLOTLIB_BACKEND}")
-        else:
-            try:
-                matplotlib.use('TkAgg')
-                safe_write(f"⚠️  Warning: Real-time visualization may conflict with tqdm progress bars")
-                safe_write("🖥️  Using matplotlib GUI backend: TkAgg")
-            except ImportError:
-                try:
-                    matplotlib.use('Qt5Agg')
-                    safe_write(f"⚠️  Warning: Real-time visualization may conflict with tqdm progress bars")
-                    safe_write("🖥️  Using matplotlib GUI backend: Qt5Agg")
-                except ImportError:
-                    matplotlib.use('Agg')
-                    safe_write("⚠️  No GUI backend available, using Agg (no real-time window)")
-                    REALTIME_ENABLED = False
-    except Exception as e:
-        matplotlib.use('Agg')
-        safe_write(f"⚠️  Failed to set GUI backend: {e}")
-        REALTIME_ENABLED = False
-else:
-    # 非实时模式，使用Agg后端（最稳定）
-    import matplotlib
-    matplotlib.use('Agg')
+import matplotlib
+matplotlib.use('Agg')  # 强制使用非GUI后端，完全避免阻塞
 
 # 现在可以安全导入pyplot
 import matplotlib.pyplot as plt
 
 
-class TrainingMonitor(Callback):
+class SimpleTrainingMonitor(Callback):
     """
-    统一的训练监控回调 - 整合进度条和可视化数据收集
+    简单的训练监控回调 - 只做进度显示和数据收集
     
-    特点：
-    1. 使用tqdm显示进度条（单条，避免多层冲突）
-    2. 使用tqdm.write()进行安全的文本输出
-    3. 收集训练数据用于可视化
-    4. 训练结束后保存可视化图像（默认）
-    5. 可选的实时可视化（警告：可能与tqdm冲突）
+    设计原则：
+    1. 只使用一个进度条，避免多层进度条冲突
+    2. 不使用任何实时可视化，只收集数据
+    3. 训练结束后才保存图像（使用Agg后端，不会弹出窗口）
+    4. 所有输出使用tqdm.write()避免破坏进度条
     """
     
     def __init__(
         self,
         total_epochs: int,
-        save_path: str = None,
-        update_freq: int = 2,
-        show_batch_progress: bool = True,
-        realtime_viz: bool = False
+        save_path: str = None
     ):
         """
         初始化训练监控器
         
         Args:
             total_epochs: 总训练轮数
-            save_path: 可视化图像保存路径
-            update_freq: 实时可视化更新频率（每多少个epoch）
-            show_batch_progress: 是否显示每个batch的进度
-            realtime_viz: 是否启用实时可视化（可能与tqdm冲突）
+            save_path: 可视化图像保存路径（训练结束后保存）
         """
         super().__init__()
         self.total_epochs = total_epochs
         self.save_path = save_path
-        self.update_freq = update_freq
-        self.show_batch_progress = show_batch_progress
-        self.realtime_viz = realtime_viz and REALTIME_ENABLED
         
-        # 进度条相关
-        self.main_pbar = None
-        self.batch_pbar = None
-        self.current_epoch = 0
+        # 进度条
+        self.pbar = None
         
-        # 可视化数据收集
+        # 数据收集
         self.train_loss = []
         self.val_loss = []
         self.train_acc = []
@@ -119,27 +76,6 @@ class TrainingMonitor(Callback):
         self.train_top5 = []
         self.val_top5 = []
         
-        # 实时可视化相关
-        self.fig = None
-        self.axes = None
-        self._figure_initialized = False
-        
-    def _init_figure(self):
-        """初始化图形（仅在实时模式下调用）"""
-        if self._figure_initialized or not self.realtime_viz:
-            return
-            
-        try:
-            self.fig, self.axes = plt.subplots(1, 3, figsize=(16, 5))
-            self.fig.suptitle('Training Progress', fontsize=14, fontweight='bold')
-            plt.ion()
-            plt.show(block=False)
-            self._figure_initialized = True
-            safe_write("🖼️  Real-time visualization window opened")
-        except Exception as e:
-            safe_write(f"⚠️  Failed to open visualization window: {e}")
-            self.realtime_viz = False
-            
     def on_train_begin(self, logs=None):
         """训练开始时调用"""
         safe_write("\n" + "="*60)
@@ -147,86 +83,53 @@ class TrainingMonitor(Callback):
         safe_write("="*60)
         safe_write(f"Total epochs: {self.total_epochs}")
         
-        if self.realtime_viz:
-            safe_write("Visualization: Real-time mode (may conflict with progress bars)")
-        elif self.save_path:
-            safe_write("Visualization: Save-only mode (plot saved after training)")
+        if self.save_path:
+            safe_write("Visualization: Will save plot after training (no real-time window)")
         else:
             safe_write("Visualization: Disabled")
             
         safe_write("="*60 + "\n")
         
-        # 创建主进度条（epoch级别）
-        self.main_pbar = tqdm(
+        # 创建单个进度条（只有epoch级别，避免多层冲突）
+        self.pbar = tqdm(
             total=self.total_epochs,
             desc="Training",
             unit="epoch",
             leave=True,
             ncols=config.PROGRESS_BAR['ncols'],
-            colour=config.PROGRESS_BAR['colour'],
-            position=0
+            colour=config.PROGRESS_BAR['colour']
         )
         
     def on_epoch_begin(self, epoch, logs=None):
         """每个epoch开始时调用"""
         self.current_epoch = epoch
         
-        if self.show_batch_progress:
-            # 尝试获取总批次数
-            total_batches = None
-            try:
-                if hasattr(self.model, 'fit_generator'):
-                    if hasattr(self.model.fit_generator, 'samples'):
-                        samples = self.model.fit_generator.samples
-                        batch_size = self.model.fit_generator.batch_size
-                        total_batches = int(np.ceil(samples / batch_size))
-            except:
-                pass
-            
-            # 创建batch进度条
-            self.batch_pbar = tqdm(
-                total=total_batches,
-                desc=f"Epoch {epoch+1}/{self.total_epochs}",
-                unit="batch",
-                leave=False,
-                ncols=config.PROGRESS_BAR['ncols'] - 10,
-                colour='cyan',
-                position=1
-            )
-            
     def on_batch_end(self, batch, logs=None):
         """每个batch结束时调用"""
-        if self.batch_pbar is not None:
-            self.batch_pbar.update(1)
-            
-            # 更新进度条后缀显示实时指标
-            if logs:
-                metrics_str = []
-                for key in ['loss', 'accuracy']:
-                    if key in logs:
-                        metrics_str.append(f"{key}: {logs[key]:.4f}")
-                if metrics_str:
-                    self.batch_pbar.set_postfix_str(" | ".join(metrics_str))
-                    
+        # 注意：不创建batch级别的进度条
+        # 只更新主进度条的后缀信息
+        if self.pbar is not None and logs:
+            metrics = []
+            for key in ['loss', 'accuracy']:
+                if key in logs:
+                    metrics.append(f"{key}: {logs[key]:.4f}")
+            if metrics:
+                self.pbar.set_postfix_str(" | ".join(metrics))
+                
     def on_epoch_end(self, epoch, logs=None):
         """每个epoch结束时调用"""
-        # 关闭batch进度条
-        if self.batch_pbar is not None:
-            self.batch_pbar.close()
-            self.batch_pbar = None
-        
-        # 更新主进度条
-        if self.main_pbar is not None:
-            self.main_pbar.update(1)
+        # 更新进度条
+        if self.pbar is not None:
+            self.pbar.update(1)
             
-            # 更新主进度条后缀
+            # 更新进度条后缀
             if logs:
                 metrics = []
                 for key in ['loss', 'accuracy', 'val_loss', 'val_accuracy']:
                     if key in logs:
                         metrics.append(f"{key}: {logs[key]:.4f}")
                 if metrics:
-                    self.main_pbar.set_postfix_str(" | ".join(metrics))
+                    self.pbar.set_postfix_str(" | ".join(metrics))
         
         # 收集可视化数据
         if logs:
@@ -243,8 +146,8 @@ class TrainingMonitor(Callback):
             if 'val_top_k_categorical_accuracy' in logs:
                 self.val_top5.append(logs['val_top_k_categorical_accuracy'])
         
-        # 显示epoch摘要（使用tqdm.write避免破坏进度条）
-        safe_write(f"\n� Epoch {epoch+1}/{self.total_epochs} Summary:")
+        # 显示epoch摘要
+        safe_write(f"\n📊 Epoch {epoch+1}/{self.total_epochs} Summary:")
         if logs:
             for key in ['loss', 'accuracy', 'top_k_categorical_accuracy']:
                 if key in logs:
@@ -252,143 +155,99 @@ class TrainingMonitor(Callback):
             for key in ['val_loss', 'val_accuracy', 'val_top_k_categorical_accuracy']:
                 if key in logs:
                     safe_write(f"   Valid {key}: {logs[key]:.4f}")
+                    
+    def save_final_plot(self):
+        """
+        训练结束后保存可视化图像
         
-        # 实时可视化更新（如果启用）
-        if self.realtime_viz and ((epoch + 1) % self.update_freq == 0 or epoch == 0):
-            self._update_realtime_viz()
-            
-    def _update_realtime_viz(self):
-        """更新实时可视化窗口"""
-        if not self.realtime_viz:
-            return
-            
-        self._init_figure()
-        if self.fig is None or self.axes is None:
-            return
-            
-        self._plot_data()
-        
-        # 刷新窗口
-        try:
-            self.fig.canvas.draw()
-            self.fig.canvas.flush_events()
-            # 注意：不使用plt.pause()，因为它可能干扰tqdm
-            # 只在需要时手动刷新
-        except Exception as e:
-            safe_write(f"⚠️  Warning: Failed to refresh visualization: {e}")
-            
-    def _plot_data(self):
-        """绘制数据到axes"""
-        if self.axes is None:
-            return
-            
-        epochs = range(1, len(self.train_loss) + 1)
-        
-        # 子图1: 损失
-        ax = self.axes[0]
-        ax.clear()
-        if self.train_loss:
-            ax.plot(epochs, self.train_loss, 'b-', label='Training Loss', linewidth=2)
-        if self.val_loss:
-            ax.plot(epochs, self.val_loss, 'r-', label='Validation Loss', linewidth=2)
-        ax.set_title('Model Loss', fontsize=12, fontweight='bold')
-        ax.set_xlabel('Epoch')
-        ax.set_ylabel('Loss')
-        ax.legend()
-        ax.grid(True, alpha=0.3)
-        
-        # 子图2: 准确率
-        ax = self.axes[1]
-        ax.clear()
-        if self.train_acc:
-            ax.plot(epochs, self.train_acc, 'b-', label='Training Accuracy', linewidth=2)
-        if self.val_acc:
-            ax.plot(epochs, self.val_acc, 'r-', label='Validation Accuracy', linewidth=2)
-        ax.set_title('Model Accuracy', fontsize=12, fontweight='bold')
-        ax.set_xlabel('Epoch')
-        ax.set_ylabel('Accuracy')
-        ax.legend()
-        ax.grid(True, alpha=0.3)
-        ax.set_ylim(0, 1)
-        
-        # 子图3: Top-5准确率
-        ax = self.axes[2]
-        ax.clear()
-        if self.train_top5:
-            ax.plot(epochs, self.train_top5, 'b-', label='Training Top-5', linewidth=2)
-        if self.val_top5:
-            ax.plot(epochs, self.val_top5, 'r-', label='Validation Top-5', linewidth=2)
-        ax.set_title('Top-5 Accuracy', fontsize=12, fontweight='bold')
-        ax.set_xlabel('Epoch')
-        ax.set_ylabel('Accuracy')
-        ax.legend()
-        ax.grid(True, alpha=0.3)
-        ax.set_ylim(0, 1)
-        
-        self.fig.tight_layout()
-        
-    def save_visualization(self):
-        """保存最终的可视化图像"""
+        重要：使用Agg后端，不会弹出任何窗口，也不会阻塞
+        """
         if self.save_path is None:
             return
             
         # 确保目录存在
         os.makedirs(os.path.dirname(self.save_path), exist_ok=True)
         
-        # 创建图形（如果还没有）
-        if self.fig is None:
-            self.fig, self.axes = plt.subplots(1, 3, figsize=(16, 5))
-            self.fig.suptitle('Training Progress', fontsize=14, fontweight='bold')
-            
-        # 绘制数据
-        self._plot_data()
-        
-        # 保存图像
         try:
+            # 创建图形（使用Agg后端，不会弹出窗口）
+            fig, axes = plt.subplots(1, 3, figsize=(16, 5))
+            fig.suptitle('Training Progress', fontsize=14, fontweight='bold')
+            
+            epochs = range(1, len(self.train_loss) + 1)
+            
+            # 子图1: 损失
+            ax = axes[0]
+            if self.train_loss:
+                ax.plot(epochs, self.train_loss, 'b-', label='Training Loss', linewidth=2)
+            if self.val_loss:
+                ax.plot(epochs, self.val_loss, 'r-', label='Validation Loss', linewidth=2)
+            ax.set_title('Model Loss', fontsize=12, fontweight='bold')
+            ax.set_xlabel('Epoch')
+            ax.set_ylabel('Loss')
+            ax.legend()
+            ax.grid(True, alpha=0.3)
+            
+            # 子图2: 准确率
+            ax = axes[1]
+            if self.train_acc:
+                ax.plot(epochs, self.train_acc, 'b-', label='Training Accuracy', linewidth=2)
+            if self.val_acc:
+                ax.plot(epochs, self.val_acc, 'r-', label='Validation Accuracy', linewidth=2)
+            ax.set_title('Model Accuracy', fontsize=12, fontweight='bold')
+            ax.set_xlabel('Epoch')
+            ax.set_ylabel('Accuracy')
+            ax.legend()
+            ax.grid(True, alpha=0.3)
+            ax.set_ylim(0, 1)
+            
+            # 子图3: Top-5准确率
+            ax = axes[2]
+            if self.train_top5:
+                ax.plot(epochs, self.train_top5, 'b-', label='Training Top-5', linewidth=2)
+            if self.val_top5:
+                ax.plot(epochs, self.val_top5, 'r-', label='Validation Top-5', linewidth=2)
+            ax.set_title('Top-5 Accuracy', fontsize=12, fontweight='bold')
+            ax.set_xlabel('Epoch')
+            ax.set_ylabel('Accuracy')
+            ax.legend()
+            ax.grid(True, alpha=0.3)
+            ax.set_ylim(0, 1)
+            
+            fig.tight_layout()
+            
+            # 保存图像（使用Agg后端，不会弹出窗口）
             dpi = config.TRAIN_VISUALIZATION.get('dpi', 300)
             plt.savefig(self.save_path, dpi=dpi, bbox_inches='tight')
             safe_write(f"\n📈 Training visualization saved to: {self.save_path}")
+            safe_write("   (No window will pop up - using non-GUI backend)")
+            
+            # 清理
+            plt.close(fig)
+            
         except Exception as e:
             safe_write(f"⚠️  Failed to save visualization: {e}")
             
-        # 实时模式下等待用户关闭窗口
-        if self.realtime_viz and self.fig is not None:
-            try:
-                safe_write("\n🖼️  Visualization window is open. Close the window to continue...")
-                plt.ioff()
-                plt.show(block=True)
-            except Exception as e:
-                safe_write(f"⚠️  Warning when showing final plot: {e}")
-                
-        # 清理
-        try:
-            plt.close(self.fig)
-        except:
-            pass
-            
     def on_train_end(self, logs=None):
         """训练结束时调用"""
-        # 关闭所有进度条
-        if self.main_pbar is not None:
-            self.main_pbar.close()
-            self.main_pbar = None
-            
-        if self.batch_pbar is not None:
-            self.batch_pbar.close()
-            self.batch_pbar = None
+        # 关闭进度条
+        if self.pbar is not None:
+            self.pbar.close()
+            self.pbar = None
             
         safe_write("\n" + "="*60)
         safe_write("✅ Training Completed!")
         safe_write("="*60)
         
-        # 保存可视化
+        # 保存可视化图像（训练结束后，不会阻塞）
         if self.save_path:
-            self.save_visualization()
+            self.save_final_plot()
 
 
 def plot_training_history(history, save_path: str = None):
     """
     绘制训练历史（用于训练结束后绘制）
+    
+    注意：使用Agg后端，不会弹出窗口
     
     Args:
         history: Keras训练历史对象
@@ -450,6 +309,11 @@ def train_model(
 ) -> Dict[str, Any]:
     """
     核心训练函数 - 可被其他模块直接调用，不依赖sys.argv
+    
+    重要修改：
+    1. 使用简单的SimpleTrainingMonitor（无实时可视化）
+    2. 只使用一个进度条
+    3. 训练结束后才保存图像（不会阻塞）
     
     Args:
         train_dir: 训练数据目录
@@ -516,21 +380,16 @@ def train_model(
     # 创建回调函数
     callbacks = []
     
-    # 创建统一的训练监控回调（整合进度条和可视化）
+    # 创建简单的训练监控器（无实时可视化，只收集数据）
     save_viz = config.TRAIN_VISUALIZATION.get('save_enabled', True)
-    realtime_viz = config.TRAIN_VISUALIZATION.get('realtime_enabled', False)
-    update_freq = config.TRAIN_VISUALIZATION.get('update_freq', 2)
     
     plot_path = None
-    if save_viz or realtime_viz:
+    if save_viz:
         plot_path = os.path.join(config.MODEL_DIR, f'training_history_{timestamp}.png')
     
-    monitor_callback = TrainingMonitor(
+    monitor_callback = SimpleTrainingMonitor(
         total_epochs=epochs,
-        save_path=plot_path,
-        update_freq=update_freq,
-        show_batch_progress=True,
-        realtime_viz=realtime_viz
+        save_path=plot_path
     )
     callbacks.append(monitor_callback)
     
@@ -714,22 +573,7 @@ def main():
     parser.add_argument('--dropout_rate', type=float, default=config.DROPOUT_RATE,
                         help='Dropout rate for regularization')
     
-    # 可视化参数
-    parser.add_argument('--realtime-viz', action='store_true',
-                        help='Enable real-time visualization window (WARNING: may conflict with tqdm)')
-    parser.add_argument('--no-viz', action='store_true',
-                        help='Disable visualization completely')
-    
     args = parser.parse_args()
-    
-    # 覆盖配置中的可视化设置
-    if args.no_viz:
-        config.TRAIN_VISUALIZATION['save_enabled'] = False
-        config.TRAIN_VISUALIZATION['realtime_enabled'] = False
-    elif args.realtime_viz:
-        config.TRAIN_VISUALIZATION['realtime_enabled'] = True
-        # 实时模式需要GUI后端
-        config.TRAIN_VISUALIZATION['matplotlib_backend'] = 'TkAgg'
     
     # 调用核心训练函数
     train_model(

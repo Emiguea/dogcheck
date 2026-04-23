@@ -2,9 +2,20 @@ import os
 import numpy as np
 from typing import Dict, List, Tuple, Optional, Any
 from pathlib import Path
+from datetime import datetime
+
+# ============================================================================
+# matplotlib设置 - 使用非GUI后端，完全避免阻塞
+# ============================================================================
+# 重要：必须在导入pyplot之前设置后端
+# 使用Agg后端（非GUI），这样plt.show()和plt.pause()都不会阻塞
+
+import matplotlib
+matplotlib.use('Agg')  # 强制使用非GUI后端，完全避免阻塞
+
+# 现在可以安全导入pyplot和seaborn
 import matplotlib.pyplot as plt
 import seaborn as sns
-from datetime import datetime
 
 import config
 from data_loader import DataLoader
@@ -506,16 +517,16 @@ class Visualizer:
     @staticmethod
     def plot_training_history_from_csv(
         csv_path: str,
-        save_path: str = None,
-        show: bool = False
+        save_path: str = None
     ):
         """
         从CSV日志文件绘制训练曲线
         
+        重要：使用Agg后端，不会弹出任何窗口
+        
         Args:
             csv_path: CSV日志文件路径
             save_path: 保存路径（可选）
-            show: 是否显示
         """
         import pandas as pd
         
@@ -568,31 +579,36 @@ class Visualizer:
         
         plt.tight_layout()
         
-        if save_path:
-            plt.savefig(save_path, dpi=300, bbox_inches='tight')
-            print(f"Training history plot saved to: {save_path}")
+        # 如果没有指定保存路径，自动生成
+        if save_path is None:
+            save_path = os.path.join(
+                os.path.dirname(csv_path),
+                f'training_history_plot_{datetime.now().strftime("%Y%m%d_%H%M%S")}.png'
+            )
         
-        if show:
-            plt.show()
+        # 保存图像（使用Agg后端，不会弹出窗口）
+        plt.savefig(save_path, dpi=300, bbox_inches='tight')
+        print(f"Training history plot saved to: {save_path}")
         
-        plt.close()
+        # 清理
+        plt.close(fig)
     
     @staticmethod
     def plot_similarity_heatmap(
         similarity_matrix: np.ndarray,
         breed_names: List[str],
         save_path: str = None,
-        show: bool = False,
         title: str = 'Breed Similarity Matrix'
     ):
         """
         绘制品种相似度矩阵热力图
         
+        重要：使用Agg后端，不会弹出任何窗口
+        
         Args:
             similarity_matrix: 相似度矩阵
             breed_names: 品种名称列表
             save_path: 保存路径
-            show: 是否显示
             title: 图表标题
         """
         plt.figure(figsize=(max(12, len(breed_names) * 0.8), 
@@ -620,13 +636,12 @@ class Visualizer:
         
         plt.tight_layout()
         
+        # 保存图像（如果指定了路径；使用Agg后端，不会弹出窗口）
         if save_path:
             plt.savefig(save_path, dpi=300, bbox_inches='tight')
             print(f"Similarity heatmap saved to: {save_path}")
         
-        if show:
-            plt.show()
-        
+        # 清理
         plt.close()
     
     @staticmethod
@@ -636,11 +651,12 @@ class Visualizer:
         similarity: float,
         image1_path: str = None,
         image2_path: str = None,
-        save_path: str = None,
-        show: bool = False
+        save_path: str = None
     ):
         """
         绘制两个品种的对比图
+        
+        重要：使用Agg后端，不会弹出任何窗口
         
         Args:
             breed1: 品种1名称
@@ -649,7 +665,6 @@ class Visualizer:
             image1_path: 品种1的示例图片（可选）
             image2_path: 品种2的示例图片（可选）
             save_path: 保存路径
-            show: 是否显示
         """
         n_cols = 2 if image1_path and image2_path else 1
         fig, axes = plt.subplots(1, n_cols, figsize=(12, 6))
@@ -698,29 +713,28 @@ class Visualizer:
         
         plt.tight_layout()
         
+        # 保存图像（如果指定了路径；使用Agg后端，不会弹出窗口）
         if save_path:
             plt.savefig(save_path, dpi=300, bbox_inches='tight')
             print(f"Breed comparison plot saved to: {save_path}")
         
-        if show:
-            plt.show()
-        
+        # 清理
         plt.close()
     
     @staticmethod
     def plot_confusing_pairs(
         confusing_pairs: List[Tuple[str, str, float]],
         save_path: str = None,
-        show: bool = False,
         title: str = 'Most Confusing Breed Pairs'
     ):
         """
         绘制最容易混淆的品种对柱状图
         
+        重要：使用Agg后端，不会弹出任何窗口
+        
         Args:
             confusing_pairs: [(品种1, 品种2, 相似度), ...]
             save_path: 保存路径
-            show: 是否显示
             title: 图表标题
         """
         if not confusing_pairs:
@@ -753,13 +767,12 @@ class Visualizer:
         
         plt.tight_layout()
         
+        # 保存图像（如果指定了路径；使用Agg后端，不会弹出窗口）
         if save_path:
             plt.savefig(save_path, dpi=300, bbox_inches='tight')
             print(f"Confusing pairs plot saved to: {save_path}")
         
-        if show:
-            plt.show()
-        
+        # 清理
         plt.close()
 
 
