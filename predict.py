@@ -2,10 +2,22 @@ import os
 import argparse
 import numpy as np
 from typing import List, Dict, Tuple, Optional
-import matplotlib.pyplot as plt
 from PIL import Image
 import cv2
 from tqdm import tqdm
+
+# ============================================================================
+# matplotlib设置 - 使用非GUI后端，完全避免阻塞
+# ============================================================================
+# 重要：必须在导入pyplot之前设置后端
+# 使用Agg后端（非GUI），这样plt.show()和plt.pause()都不会阻塞
+# 而且即使其他模块已经导入了matplotlib，这里也不会冲突
+
+import matplotlib
+matplotlib.use('Agg')  # 强制使用非GUI后端，完全避免阻塞
+
+# 现在可以安全导入pyplot
+import matplotlib.pyplot as plt
 
 import config
 from data_loader import DataLoader
@@ -650,21 +662,37 @@ class Predictor:
         
         plt.tight_layout()
         
-        if save_path:
-            plt.savefig(save_path, dpi=300, bbox_inches='tight')
-            print(f"Multi-dog visualization saved to: {save_path}")
-        else:
-            plt.show()
+        # 保存图像（使用Agg后端，不会弹出窗口）
+        # 如果没有指定save_path，自动生成一个
+        if save_path is None:
+            # 自动生成保存路径
+            from datetime import datetime
+            timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
+            save_path = os.path.join(
+                config.MODEL_DIR,
+                f'prediction_viz_multi_{timestamp}.png'
+            )
         
+        # 确保目录存在
+        os.makedirs(os.path.dirname(save_path), exist_ok=True)
+        
+        # 保存图像
+        plt.savefig(save_path, dpi=300, bbox_inches='tight')
+        print(f"Multi-dog visualization saved to: {save_path}")
+        print("   (No window will pop up - using non-GUI backend)")
+        
+        # 清理
         plt.close()
     
     def visualize_prediction(self, result: Dict, save_path: str = None):
         """
         可视化预测结果（自动检测是否多狗模式）
         
+        重要：使用Agg后端，不会弹出任何窗口
+        
         Args:
             result: 预测结果字典
-            save_path: 保存路径
+            save_path: 保存路径（如果未指定，自动生成）
         """
         if result.get('is_multi_dog', False) and result.get('num_dogs_detected', 0) > 1:
             # 多狗模式使用专用可视化
@@ -722,12 +750,26 @@ class Predictor:
         
         plt.tight_layout()
         
-        if save_path:
-            plt.savefig(save_path, dpi=300, bbox_inches='tight')
-            print(f"Visualization saved to: {save_path}")
-        else:
-            plt.show()
+        # 保存图像（使用Agg后端，不会弹出窗口）
+        # 如果没有指定save_path，自动生成一个
+        if save_path is None:
+            # 自动生成保存路径
+            from datetime import datetime
+            timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
+            save_path = os.path.join(
+                config.MODEL_DIR,
+                f'prediction_viz_{timestamp}.png'
+            )
         
+        # 确保目录存在
+        os.makedirs(os.path.dirname(save_path), exist_ok=True)
+        
+        # 保存图像
+        plt.savefig(save_path, dpi=300, bbox_inches='tight')
+        print(f"Visualization saved to: {save_path}")
+        print("   (No window will pop up - using non-GUI backend)")
+        
+        # 清理
         plt.close()
     
     def print_result(self, result: Dict, detailed: bool = True):
