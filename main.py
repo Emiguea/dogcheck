@@ -22,6 +22,7 @@ def print_banner():
 ║  • 🆕 User Feedback & Model Optimization                       ║
 ║  • 🆕 Breed Similarity Analysis (Cosine Similarity)           ║
 ║  • 🆕 Training Curve Visualization                             ║
+║  • 🆕 Image Preprocessing Pipeline Visualization               ║
 ╚════════════════════════════════════════════════════════════╝
 """
     print(banner)
@@ -227,6 +228,25 @@ def main():
     plot_parser.add_argument('--save_path', type=str, default=None,
                             help='Path to save the plot')
     
+    # ========== preprocess命令 - 图像预处理可视化 ==========
+    preprocess_parser = subparsers.add_parser(
+        'preprocess', 
+        help='Visualize complete image preprocessing pipeline'
+    )
+    preprocess_parser.add_argument('image_path', type=str,
+                                  help='Path to the input image')
+    preprocess_parser.add_argument('--target_width', type=int, default=config.IMAGE_SIZE[0],
+                                  help='Target image width (default: 224)')
+    preprocess_parser.add_argument('--target_height', type=int, default=config.IMAGE_SIZE[1],
+                                  help='Target image height (default: 224)')
+    preprocess_parser.add_argument('--preprocess', type=str, default='mobilenet',
+                                  choices=['mobilenet', 'resnet'],
+                                  help='Preprocessing function type (default: mobilenet)')
+    preprocess_parser.add_argument('--apply_augmentation', action='store_true', default=False,
+                                  help='Apply data augmentation (for training visualization)')
+    preprocess_parser.add_argument('--save_path', type=str, default=None,
+                                  help='Path to save the visualization (auto-generated if not specified)')
+    
     # 解析参数 - 注意：这里只解析本函数的参数，不影响其他模块
     args = parser.parse_args()
     
@@ -250,6 +270,8 @@ def main():
         handle_analyze(args)
     elif args.command == 'plot-training':
         handle_plot_training(args)
+    elif args.command == 'preprocess':
+        handle_preprocess(args)
     else:
         parser.print_help()
 
@@ -836,6 +858,124 @@ def handle_plot_training(args):
         print("   3. Check if the model directory exists and contains training logs")
     except Exception as e:
         print(f"❌ Error generating plot: {e}")
+
+
+def handle_preprocess(args):
+    """
+    处理图像预处理可视化命令
+    """
+    print("🖼️  Image Preprocessing Pipeline Visualization\n")
+    
+    # 延迟导入
+    from preprocess_visualizer import visualize_preprocessing, PreprocessVisualizer, ImagePreprocessor
+    import config
+    
+    # 显示配置
+    target_size = (args.target_height, args.target_width)
+    print(f"Configuration:")
+    print(f"  Input Image: {args.image_path}")
+    print(f"  Target Size: {args.target_width}x{args.target_height}")
+    print(f"  Preprocessing: {args.preprocess}")
+    print(f"  Apply Augmentation: {args.apply_augmentation}")
+    if args.save_path:
+        print(f"  Save Path: {args.save_path}")
+    print()
+    
+    try:
+        # 首先执行预处理并显示详细信息
+        print("="*70)
+        print("Preprocessing Steps")
+        print("="*70)
+        
+        # 创建预处理器
+        preprocessor = ImagePreprocessor(
+            target_size=target_size,
+            preprocess_function=args.preprocess
+        )
+        
+        # 执行完整预处理
+        steps = preprocessor.process_full_pipeline(
+            image_path=args.image_path,
+            apply_augmentation=args.apply_augmentation
+        )
+        
+        # 显示各步骤详细信息
+        step_order = ['original', 'resize', 'crop']
+        if args.apply_augmentation:
+            step_order.append('augmentation')
+        step_order.append('normalize')
+        
+        for step_name in step_order:
+            step_data = steps[step_name]
+            print(f"\n📌 Step: {step_data['step_name']}")
+            print("-" * 60)
+            print(f"  Description:")
+            for line in step_data['description'].split('\n'):
+                print(f"    {line}")
+            print(f"\n  Dimensions: {step_data['width']}x{step_data['height']}")
+            
+            # 显示像素统计
+            stats = step_data['pixel_stats']
+            print(f"\n  Pixel Statistics:")
+            print(f"    Min: {stats['min']:.2f}")
+            print(f"    Max: {stats['max']:.2f}")
+            print(f"    Mean: {stats['mean']:.2f}")
+            print(f"    Std: {stats['std']:.2f}")
+        
+        # 显示模型输入张量信息
+        if 'model_input_tensor' in steps['normalize']:
+            tensor = steps['normalize']['model_input_tensor']
+            print(f"\n{'='*70}")
+            print("Model Input Tensor")
+            print("="*70)
+            print(f"  Shape: {tensor.shape}")
+            print(f"  Data Type: {tensor.dtype}")
+            print(f"  Value Range: [{np.min(tensor):.4f}, {np.max(tensor):.4f}]")
+            print(f"  Mean: {np.mean(tensor):.4f}")
+            print(f"  Std: {np.std(tensor):.4f}")
+        
+        # 执行可视化
+        print(f"\n{'='*70}")
+        print("Generating Visualization...")
+        print("="*70)
+        
+        save_path = visualize_preprocessing(
+            image_path=args.image_path,
+            target_size=target_size,
+            preprocess_function=args.preprocess,
+            apply_augmentation=args.apply_augmentation,
+            save_path=args.save_path
+        )
+        
+        print(f"\n✅ Visualization completed successfully!")
+        print(f"\n📊 Visualization saved to: {save_path}")
+        print(f"\n💡 What the visualization shows:")
+        print("   1. Original Image: Raw input image with original dimensions")
+        print("   2. Resized Image: Image resized while maintaining aspect ratio")
+        print("   3. Cropped Image: Center-cropped to target dimensions")
+        if args.apply_augmentation:
+            print("   4. Augmented Image: With random augmentations applied")
+        print("   5. Normalized Image: Pixels scaled to model input range")
+        print("")
+        print("   Annotation Row:")
+        print("   - Blue rectangle: Target aspect ratio region")
+        print("   - Shows how the image would be cropped")
+        print("")
+        print("   Histogram Row:")
+        print("   - Compares pixel value distributions across steps")
+        print("   - Shows how normalization changes pixel values")
+        print("="*70)
+        
+    except FileNotFoundError as e:
+        print(f"❌ Error: {e}")
+        print("\n💡 Suggestions:")
+        print("   1. Check that the image file exists")
+        print("   2. Verify the image path is correct")
+        print("   3. Supported formats: JPG, PNG, BMP")
+    except Exception as e:
+        import traceback
+        traceback.print_exc()
+        print(f"❌ Error during preprocessing visualization: {e}")
 
 
 def handle_info():
