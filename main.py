@@ -18,9 +18,10 @@ def print_banner():
 ║  • Top-5 Confidence Results                                   ║
 ║  • 🆕 Multi-Dog Detection (YOLOv8)                            ║
 ║  • 🆕 Real-time Progress Bars (tqdm)                         ║
-║  • 🆕 Dynamic Training Visualization                          ║
 ║  • 🆕 Prediction History (SQLite)                             ║
 ║  • 🆕 User Feedback & Model Optimization                       ║
+║  • 🆕 Breed Similarity Analysis (Cosine Similarity)           ║
+║  • 🆕 Training Curve Visualization                             ║
 ╚════════════════════════════════════════════════════════════╝
 """
     print(banner)
@@ -191,6 +192,41 @@ def main():
                                 choices=['pending', 'reviewed', 'used_for_training', 'rejected'],
                                 help='Status to export (default: reviewed)')
     
+    # ========== compare命令 - 品种对比/相似度计算 ==========
+    compare_parser = subparsers.add_parser('compare', help='Compare breeds/images using feature similarity')
+    compare_subparsers = compare_parser.add_subparsers(dest='compare_action', help='Comparison actions')
+    
+    # --- compare two - 比较两张图片 ---
+    two_parser = compare_subparsers.add_parser('two', help='Compare two images')
+    two_parser.add_argument('image1', type=str, help='First image path')
+    two_parser.add_argument('image2', type=str, help='Second image path')
+    two_parser.add_argument('--model_path', type=str, default=None,
+                           help='Path to the trained model')
+    two_parser.add_argument('--save_plot', type=str, default=None,
+                           help='Path to save the comparison plot')
+    
+    # ========== analyze命令 - 品种相似度分析 ==========
+    analyze_parser = subparsers.add_parser('analyze', help='Analyze breed similarity from training data')
+    analyze_parser.add_argument('--data_dir', type=str, default=config.TRAIN_DIR,
+                               help='Directory containing training data (organized by breed)')
+    analyze_parser.add_argument('--model_path', type=str, default=None,
+                               help='Path to the trained model')
+    analyze_parser.add_argument('--samples_per_breed', type=int, default=5,
+                               help='Number of samples per breed (default: 5)')
+    analyze_parser.add_argument('--top_confusing', type=int, default=10,
+                               help='Number of most confusing pairs to show (default: 10)')
+    analyze_parser.add_argument('--save_dir', type=str, default=None,
+                               help='Directory to save analysis results and plots')
+    
+    # ========== plot-training命令 - 训练曲线可视化 ==========
+    plot_parser = subparsers.add_parser('plot-training', help='Visualize training curves (loss/accuracy)')
+    plot_parser.add_argument('--csv_path', type=str, default=None,
+                            help='Path to training log CSV file (auto-detect latest if not specified)')
+    plot_parser.add_argument('--model_dir', type=str, default=config.MODEL_DIR,
+                            help='Directory containing model logs (for auto-detection)')
+    plot_parser.add_argument('--save_path', type=str, default=None,
+                            help='Path to save the plot')
+    
     # 解析参数 - 注意：这里只解析本函数的参数，不影响其他模块
     args = parser.parse_args()
     
@@ -208,6 +244,12 @@ def main():
         handle_history(args)
     elif args.command == 'feedback':
         handle_feedback(args)
+    elif args.command == 'compare':
+        handle_compare(args)
+    elif args.command == 'analyze':
+        handle_analyze(args)
+    elif args.command == 'plot-training':
+        handle_plot_training(args)
     else:
         parser.print_help()
 
@@ -605,6 +647,195 @@ def handle_feedback(args):
         print("\nYou can now use this data for model retraining.")
         print("Use 'train' command with appropriate data directories.")
         print("="*60)
+
+
+def handle_compare(args):
+    """
+    处理品种对比命令
+    """
+    print("🔍 Breed Comparison & Similarity Analysis\n")
+    
+    # 延迟导入
+    from analysis import compare_two_breeds, FeatureExtractor, Visualizer
+    import config
+    
+    if args.compare_action == 'two':
+        # 比较两张图片
+        print(f"Comparing images:")
+        print(f"  Image 1: {args.image1}")
+        print(f"  Image 2: {args.image2}")
+        print()
+        
+        # 执行对比
+        result = compare_two_breeds(
+            image_path1=args.image1,
+            image_path2=args.image2,
+            model_path=args.model_path,
+            save_plot=args.save_plot
+        )
+        
+        # 显示结果
+        print("="*70)
+        print("Comparison Results")
+        print("="*70)
+        
+        print(f"\nImage 1:")
+        print(f"  Path: {result['image1']['path']}")
+        print(f"  Predicted Breed: {result['image1']['predicted_breed']}")
+        print(f"  Confidence: {result['image1']['confidence']:.2%}")
+        
+        print(f"\nImage 2:")
+        print(f"  Path: {result['image2']['path']}")
+        print(f"  Predicted Breed: {result['image2']['predicted_breed']}")
+        print(f"  Confidence: {result['image2']['confidence']:.2%}")
+        
+        print(f"\n{'─'*70}")
+        print(f"Cosine Similarity: {result['cosine_similarity']:.4f}")
+        print(f"Similarity Level: {result['similarity_level']}")
+        print("="*70)
+        
+        # 解释相似度
+        similarity = result['cosine_similarity']
+        if similarity >= 0.9:
+            print("\n💡 Interpretation: These images are VERY similar.")
+            print("   The model considers them almost identical in feature space.")
+        elif similarity >= 0.7:
+            print("\n💡 Interpretation: These images are HIGHLY similar.")
+            print("   The model considers them to be of the same or very similar breeds.")
+        elif similarity >= 0.5:
+            print("\n💡 Interpretation: These images are MODERATELY similar.")
+            print("   There may be some shared features but also significant differences.")
+        elif similarity >= 0.3:
+            print("\n💡 Interpretation: These images are SLIGHTLY similar.")
+            print("   Some basic features may be shared (e.g., both are dogs).")
+        else:
+            print("\n💡 Interpretation: These images are NOT similar.")
+            print("   The model considers them to be quite different.")
+        
+        if args.save_plot:
+            print(f"\n📊 Comparison plot saved to: {args.save_plot}")
+
+
+def handle_analyze(args):
+    """
+    处理品种相似度分析命令
+    """
+    print("📊 Breed Similarity Analysis\n")
+    
+    # 延迟导入
+    from analysis import analyze_breed_similarity, Visualizer, BreedComparator, FeatureExtractor
+    import config
+    
+    print(f"Configuration:")
+    print(f"  Data Directory: {args.data_dir}")
+    print(f"  Samples per Breed: {args.samples_per_breed}")
+    print(f"  Top Confusing Pairs to Show: {args.top_confusing}")
+    if args.save_dir:
+        print(f"  Save Directory: {args.save_dir}")
+    print()
+    
+    # 执行分析
+    result = analyze_breed_similarity(
+        data_dir=args.data_dir,
+        model_path=args.model_path,
+        samples_per_breed=args.samples_per_breed,
+        top_confusing=args.top_confusing,
+        save_dir=args.save_dir
+    )
+    
+    # 显示结果
+    print("="*70)
+    print("Analysis Results")
+    print("="*70)
+    
+    print(f"\nTotal breeds analyzed: {result['breed_count']}")
+    
+    # 显示最混淆的品种对
+    confusing_pairs = result['most_confusing_pairs']
+    if confusing_pairs:
+        print(f"\n⚠️  Most Confusing Breed Pairs (Top {len(confusing_pairs)}):")
+        print("   (Higher similarity = more likely to be confused)")
+        print("-"*70)
+        print(f"{'#':<3} {'Breed Pair':<40} {'Similarity':<15}")
+        print("-"*70)
+        
+        for i, (breed1, breed2, sim) in enumerate(confusing_pairs, 1):
+            pair_str = f"{breed1} vs {breed2}"
+            print(f"{i:<3} {pair_str:<40} {sim:.4f}")
+        
+        print("-"*70)
+        
+        # 解释
+        if confusing_pairs:
+            top_sim = confusing_pairs[0][2]
+            if top_sim >= 0.85:
+                print(f"\n🚨 Critical: The most similar pair has {top_sim:.2%} similarity!")
+                print("   These breeds are likely to be frequently confused by the model.")
+                print("   Consider collecting more training data for these breeds.")
+            elif top_sim >= 0.7:
+                print(f"\n⚠️ Warning: The most similar pair has {top_sim:.2%} similarity.")
+                print("   Monitor these breeds for potential misclassifications.")
+    
+    # 显示保存的文件
+    if 'saved_files' in result:
+        print(f"\n📁 Saved Files:")
+        for name, path in result['saved_files'].items():
+            print(f"   - {name}: {path}")
+    
+    print("\n" + "="*70)
+
+
+def handle_plot_training(args):
+    """
+    处理训练曲线可视化命令
+    """
+    print("📈 Training History Visualization\n")
+    
+    # 延迟导入
+    from analysis import plot_training_history, Visualizer
+    import config
+    
+    # 确定CSV路径
+    if args.csv_path:
+        print(f"Using specified CSV: {args.csv_path}")
+    else:
+        print(f"Auto-detecting latest training log from: {args.model_dir}")
+    
+    print()
+    
+    try:
+        # 执行绘图
+        save_path = plot_training_history(
+            csv_path=args.csv_path,
+            model_dir=args.model_dir,
+            save_path=args.save_path
+        )
+        
+        print("="*70)
+        print("Training History Plot Generated Successfully!")
+        print("="*70)
+        print(f"\nPlot saved to: {save_path}")
+        print(f"\n📊 What the plot shows:")
+        print("   1. Loss Curve: Training and validation loss over epochs")
+        print("      - Decreasing loss = model is learning")
+        print("      - Validation loss increasing = possible overfitting")
+        print("")
+        print("   2. Accuracy Curve: Training and validation accuracy over epochs")
+        print("      - Increasing accuracy = model is improving")
+        print("      - Training accuracy >> validation accuracy = overfitting")
+        print("")
+        print("   3. Top-5 Accuracy Curve: Top-5 prediction accuracy")
+        print("      - Useful for multi-class classification problems")
+        print("="*70)
+        
+    except FileNotFoundError as e:
+        print(f"❌ Error: {e}")
+        print("\n💡 Suggestions:")
+        print("   1. Train a model first using 'train' command")
+        print("   2. Or specify a CSV file path with --csv_path")
+        print("   3. Check if the model directory exists and contains training logs")
+    except Exception as e:
+        print(f"❌ Error generating plot: {e}")
 
 
 def handle_info():
