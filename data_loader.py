@@ -4,24 +4,56 @@ from PIL import Image
 from tensorflow.keras.preprocessing.image import ImageDataGenerator
 from tensorflow.keras.applications.mobilenet_v2 import preprocess_input as mobilenet_preprocess
 from tensorflow.keras.applications.resnet50 import preprocess_input as resnet_preprocess
+from tensorflow.keras.applications.efficientnet import preprocess_input as efficientnet_preprocess
+from tensorflow.keras.applications.convnext import preprocess_input as convnext_preprocess
 from typing import Tuple, List, Optional
 import config
+
+
+def get_preprocess_function(model_name: str = None):
+    """
+    根据模型名称获取对应的预处理函数
+    
+    Args:
+        model_name: 模型名称
+        
+    Returns:
+        预处理函数
+    """
+    if model_name is None:
+        model_name = config.PREPROCESSING_MODE
+    
+    model_name = model_name.lower()
+    
+    if model_name in ['mobilenetv2', 'efficientnetb3']:
+        return mobilenet_preprocess
+    elif model_name == 'resnet50':
+        return resnet_preprocess
+    elif model_name == 'convnexttiny':
+        return convnext_preprocess
+    elif model_name == 'swintiny':
+        return lambda x: x / 255.0
+    else:
+        return mobilenet_preprocess
 
 
 class DataLoader:
     def __init__(self, 
                  image_size: Tuple[int, int] = config.IMAGE_SIZE,
                  batch_size: int = config.BATCH_SIZE,
-                 augmentation_params: dict = None):
+                 augmentation_params: dict = None,
+                 preprocessing_mode: str = None):
         self.image_size = image_size
         self.batch_size = batch_size
         self.augmentation_params = augmentation_params or config.AUGMENTATION_PARAMS
+        self.preprocessing_mode = preprocessing_mode or config.PREPROCESSING_MODE
+        self.preprocess_input = get_preprocess_function(self.preprocessing_mode)
         self.class_indices = None
         self.num_classes = 0
     
     def create_train_generator(self, train_dir: str, validation_split: float = 0.2):
         train_datagen = ImageDataGenerator(
-            preprocessing_function=mobilenet_preprocess,
+            preprocessing_function=self.preprocess_input,
             validation_split=validation_split,
             **self.augmentation_params
         )
@@ -52,7 +84,7 @@ class DataLoader:
     
     def create_test_generator(self, test_dir: str):
         test_datagen = ImageDataGenerator(
-            preprocessing_function=mobilenet_preprocess
+            preprocessing_function=self.preprocess_input
         )
         
         test_generator = test_datagen.flow_from_directory(
@@ -73,7 +105,7 @@ class DataLoader:
         img = img.resize(target_size)
         img_array = np.array(img)
         img_array = np.expand_dims(img_array, axis=0)
-        img_array = mobilenet_preprocess(img_array)
+        img_array = self.preprocess_input(img_array)
         
         return img_array
     

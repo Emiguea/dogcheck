@@ -12,41 +12,25 @@ from tqdm import tqdm
 
 import config
 from data_loader import DataLoader
-from model import DogBreedModel
+from model import DogBreedModel, EnsembleModel
 
 
 def safe_write(msg: str):
     """
     安全地写入终端输出，不破坏tqdm进度条
-    
-    Args:
-        msg: 要显示的消息
     """
     tqdm.write(msg)
 
 
-# ============================================================================
-# matplotlib设置 - 使用非GUI后端，完全避免阻塞
-# ============================================================================
-# 重要：必须在导入pyplot之前设置后端
-# 使用Agg后端（非GUI），这样plt.show()和plt.pause()都不会阻塞
-
 import matplotlib
-matplotlib.use('Agg')  # 强制使用非GUI后端，完全避免阻塞
+matplotlib.use('Agg')
 
-# 现在可以安全导入pyplot
 import matplotlib.pyplot as plt
 
 
 class SimpleTrainingMonitor(Callback):
     """
     简单的训练监控回调 - 只做进度显示和数据收集
-    
-    设计原则：
-    1. 只使用一个进度条，避免多层进度条冲突
-    2. 不使用任何实时可视化，只收集数据
-    3. 训练结束后才保存图像（使用Agg后端，不会弹出窗口）
-    4. 所有输出使用tqdm.write()避免破坏进度条
     """
     
     def __init__(
@@ -54,21 +38,12 @@ class SimpleTrainingMonitor(Callback):
         total_epochs: int,
         save_path: str = None
     ):
-        """
-        初始化训练监控器
-        
-        Args:
-            total_epochs: 总训练轮数
-            save_path: 可视化图像保存路径（训练结束后保存）
-        """
         super().__init__()
         self.total_epochs = total_epochs
         self.save_path = save_path
         
-        # 进度条
         self.pbar = None
         
-        # 数据收集
         self.train_loss = []
         self.val_loss = []
         self.train_acc = []
@@ -77,7 +52,6 @@ class SimpleTrainingMonitor(Callback):
         self.val_top5 = []
         
     def on_train_begin(self, logs=None):
-        """训练开始时调用"""
         safe_write("\n" + "="*60)
         safe_write("🚀 Starting Model Training")
         safe_write("="*60)
@@ -90,7 +64,6 @@ class SimpleTrainingMonitor(Callback):
             
         safe_write("="*60 + "\n")
         
-        # 创建单个进度条（只有epoch级别，避免多层冲突）
         self.pbar = tqdm(
             total=self.total_epochs,
             desc="Training",
@@ -101,13 +74,9 @@ class SimpleTrainingMonitor(Callback):
         )
         
     def on_epoch_begin(self, epoch, logs=None):
-        """每个epoch开始时调用"""
         self.current_epoch = epoch
         
     def on_batch_end(self, batch, logs=None):
-        """每个batch结束时调用"""
-        # 注意：不创建batch级别的进度条
-        # 只更新主进度条的后缀信息
         if self.pbar is not None and logs:
             metrics = []
             for key in ['loss', 'accuracy']:
@@ -117,12 +86,9 @@ class SimpleTrainingMonitor(Callback):
                 self.pbar.set_postfix_str(" | ".join(metrics))
                 
     def on_epoch_end(self, epoch, logs=None):
-        """每个epoch结束时调用"""
-        # 更新进度条
         if self.pbar is not None:
             self.pbar.update(1)
             
-            # 更新进度条后缀
             if logs:
                 metrics = []
                 for key in ['loss', 'accuracy', 'val_loss', 'val_accuracy']:
@@ -131,7 +97,6 @@ class SimpleTrainingMonitor(Callback):
                 if metrics:
                     self.pbar.set_postfix_str(" | ".join(metrics))
         
-        # 收集可视化数据
         if logs:
             if 'loss' in logs:
                 self.train_loss.append(logs['loss'])
@@ -146,7 +111,6 @@ class SimpleTrainingMonitor(Callback):
             if 'val_top_k_categorical_accuracy' in logs:
                 self.val_top5.append(logs['val_top_k_categorical_accuracy'])
         
-        # 显示epoch摘要
         safe_write(f"\n📊 Epoch {epoch+1}/{self.total_epochs} Summary:")
         if logs:
             for key in ['loss', 'accuracy', 'top_k_categorical_accuracy']:
@@ -157,25 +121,17 @@ class SimpleTrainingMonitor(Callback):
                     safe_write(f"   Valid {key}: {logs[key]:.4f}")
                     
     def save_final_plot(self):
-        """
-        训练结束后保存可视化图像
-        
-        重要：使用Agg后端，不会弹出任何窗口，也不会阻塞
-        """
         if self.save_path is None:
             return
             
-        # 确保目录存在
         os.makedirs(os.path.dirname(self.save_path), exist_ok=True)
         
         try:
-            # 创建图形（使用Agg后端，不会弹出窗口）
             fig, axes = plt.subplots(1, 3, figsize=(16, 5))
             fig.suptitle('Training Progress', fontsize=14, fontweight='bold')
             
             epochs = range(1, len(self.train_loss) + 1)
             
-            # 子图1: 损失
             ax = axes[0]
             if self.train_loss:
                 ax.plot(epochs, self.train_loss, 'b-', label='Training Loss', linewidth=2)
@@ -187,7 +143,6 @@ class SimpleTrainingMonitor(Callback):
             ax.legend()
             ax.grid(True, alpha=0.3)
             
-            # 子图2: 准确率
             ax = axes[1]
             if self.train_acc:
                 ax.plot(epochs, self.train_acc, 'b-', label='Training Accuracy', linewidth=2)
@@ -200,7 +155,6 @@ class SimpleTrainingMonitor(Callback):
             ax.grid(True, alpha=0.3)
             ax.set_ylim(0, 1)
             
-            # 子图3: Top-5准确率
             ax = axes[2]
             if self.train_top5:
                 ax.plot(epochs, self.train_top5, 'b-', label='Training Top-5', linewidth=2)
@@ -215,21 +169,17 @@ class SimpleTrainingMonitor(Callback):
             
             fig.tight_layout()
             
-            # 保存图像（使用Agg后端，不会弹出窗口）
             dpi = config.TRAIN_VISUALIZATION.get('dpi', 300)
             plt.savefig(self.save_path, dpi=dpi, bbox_inches='tight')
             safe_write(f"\n📈 Training visualization saved to: {self.save_path}")
             safe_write("   (No window will pop up - using non-GUI backend)")
             
-            # 清理
             plt.close(fig)
             
         except Exception as e:
             safe_write(f"⚠️  Failed to save visualization: {e}")
             
     def on_train_end(self, logs=None):
-        """训练结束时调用"""
-        # 关闭进度条
         if self.pbar is not None:
             self.pbar.close()
             self.pbar = None
@@ -238,24 +188,16 @@ class SimpleTrainingMonitor(Callback):
         safe_write("✅ Training Completed!")
         safe_write("="*60)
         
-        # 保存可视化图像（训练结束后，不会阻塞）
         if self.save_path:
             self.save_final_plot()
 
 
 def plot_training_history(history, save_path: str = None):
     """
-    绘制训练历史（用于训练结束后绘制）
-    
-    注意：使用Agg后端，不会弹出窗口
-    
-    Args:
-        history: Keras训练历史对象
-        save_path: 保存路径
+    绘制训练历史
     """
     fig, axes = plt.subplots(1, 3, figsize=(18, 5))
     
-    # 准确率
     axes[0].plot(history.history['accuracy'], label='Training Accuracy')
     axes[0].plot(history.history['val_accuracy'], label='Validation Accuracy')
     axes[0].set_title('Model Accuracy')
@@ -264,7 +206,6 @@ def plot_training_history(history, save_path: str = None):
     axes[0].legend()
     axes[0].grid(True)
     
-    # 损失
     axes[1].plot(history.history['loss'], label='Training Loss')
     axes[1].plot(history.history['val_loss'], label='Validation Loss')
     axes[1].set_title('Model Loss')
@@ -273,7 +214,6 @@ def plot_training_history(history, save_path: str = None):
     axes[1].legend()
     axes[1].grid(True)
     
-    # Top-K准确率
     if 'top_k_categorical_accuracy' in history.history:
         axes[2].plot(history.history['top_k_categorical_accuracy'], label='Training Top-5 Accuracy')
         axes[2].plot(history.history['val_top_k_categorical_accuracy'], label='Validation Top-5 Accuracy')
@@ -293,94 +233,19 @@ def plot_training_history(history, save_path: str = None):
     plt.close()
 
 
-def train_model(
-    train_dir: str = config.TRAIN_DIR,
-    test_dir: str = None,
-    validation_split: float = 0.2,
-    model_type: str = 'transfer',
-    base_model: str = 'mobilenetv2',
-    finetune: bool = True,
-    finetune_layers: int = 20,
-    epochs: int = config.EPOCHS,
-    batch_size: int = config.BATCH_SIZE,
-    learning_rate: float = config.LEARNING_RATE,
-    dropout_rate: float = config.DROPOUT_RATE,
-    image_size: tuple = config.IMAGE_SIZE
-) -> Dict[str, Any]:
+def create_callbacks(epochs: int, timestamp: str) -> List[Callback]:
     """
-    核心训练函数 - 可被其他模块直接调用，不依赖sys.argv
-    
-    重要修改：
-    1. 使用简单的SimpleTrainingMonitor（无实时可视化）
-    2. 只使用一个进度条
-    3. 训练结束后才保存图像（不会阻塞）
+    创建训练回调函数
     
     Args:
-        train_dir: 训练数据目录
-        test_dir: 测试数据目录（可选）
-        validation_split: 验证集比例
-        model_type: 模型类型 ('custom' 或 'transfer')
-        base_model: 迁移学习基础模型 ('mobilenetv2' 或 'resnet50')
-        finetune: 是否进行微调
-        finetune_layers: 微调的层数
-        epochs: 训练轮数
-        batch_size: 批次大小
-        learning_rate: 学习率
-        dropout_rate: Dropout率
-        image_size: 图像尺寸
+        epochs: 总训练轮数
+        timestamp: 时间戳
     
     Returns:
-        包含训练结果的字典
+        回调函数列表
     """
-    # 确保目录存在
-    config.ensure_dirs()
-    
-    # 创建时间戳用于保存文件
-    timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
-    
-    # 初始化数据加载器
-    data_loader = DataLoader(
-        image_size=image_size,
-        batch_size=batch_size
-    )
-    
-    # 加载训练和验证数据
-    safe_write("\nLoading training and validation data...")
-    train_generator, val_generator = data_loader.create_train_generator(
-        train_dir=train_dir,
-        validation_split=validation_split
-    )
-    
-    num_classes = data_loader.num_classes
-    safe_write(f"Number of classes: {num_classes}")
-    safe_write(f"Training samples: {train_generator.samples}")
-    safe_write(f"Validation samples: {val_generator.samples}")
-    
-    # 初始化模型
-    safe_write("\nBuilding model...")
-    dog_model = DogBreedModel(
-        input_shape=(*image_size, 3),
-        num_classes=num_classes,
-        learning_rate=learning_rate,
-        dropout_rate=dropout_rate
-    )
-    
-    # 选择模型类型
-    if model_type == 'transfer':
-        model = dog_model.build_transfer_learning_model(base_model_name=base_model)
-        safe_write(f"Using transfer learning with {base_model}")
-    else:
-        model = dog_model.build_custom_cnn()
-        safe_write("Using custom CNN model")
-    
-    # 编译模型
-    model = dog_model.compile_model(model)
-    model.summary()
-    
-    # 创建回调函数
     callbacks = []
     
-    # 创建简单的训练监控器（无实时可视化，只收集数据）
     save_viz = config.TRAIN_VISUALIZATION.get('save_enabled', True)
     
     plot_path = None
@@ -393,7 +258,6 @@ def train_model(
     )
     callbacks.append(monitor_callback)
     
-    # 模型检查点
     checkpoint_path = os.path.join(config.MODEL_DIR, f'checkpoint_{timestamp}.h5')
     checkpoint = ModelCheckpoint(
         checkpoint_path,
@@ -404,7 +268,6 @@ def train_model(
     )
     callbacks.append(checkpoint)
     
-    # 早停
     early_stopping = EarlyStopping(
         monitor='val_loss',
         patience=10,
@@ -413,7 +276,6 @@ def train_model(
     )
     callbacks.append(early_stopping)
     
-    # 学习率衰减
     reduce_lr = ReduceLROnPlateau(
         monitor='val_loss',
         factor=0.5,
@@ -423,65 +285,100 @@ def train_model(
     )
     callbacks.append(reduce_lr)
     
-    # CSV日志
     csv_logger = CSVLogger(
         os.path.join(config.MODEL_DIR, f'training_log_{timestamp}.csv')
     )
     callbacks.append(csv_logger)
     
-    # 训练历史
+    return callbacks, checkpoint_path, plot_path
+
+
+def train_single_model(
+    train_dir: str = config.TRAIN_DIR,
+    test_dir: str = None,
+    validation_split: float = 0.2,
+    base_model: str = 'mobilenetv2',
+    finetune_strategy: str = 'progressive',
+    epochs: int = config.EPOCHS,
+    batch_size: int = config.BATCH_SIZE,
+    learning_rate: float = config.LEARNING_RATE,
+    fine_tune_learning_rate: float = 1e-5,
+    dropout_rate: float = config.DROPOUT_RATE,
+    image_size: tuple = config.IMAGE_SIZE
+) -> Dict[str, Any]:
+    """
+    训练单个模型（支持逐层解冻和全网络微调）
+    
+    Args:
+        train_dir: 训练数据目录
+        test_dir: 测试数据目录
+        validation_split: 验证集比例
+        base_model: 基础模型名称
+            支持: 'mobilenetv2', 'resnet50', 'efficientnetb3', 'convnexttiny', 'swintiny'
+        finetune_strategy: 微调策略
+            'none': 只训练顶层，不微调
+            'simple': 简单微调（解冻最后N层）
+            'progressive': 逐层解冻微调（推荐）
+                - Phase 1: 训练顶层
+                - Phase 2: 解冻 block4 微调
+                - Phase 3: 解冻 block3 + block4 微调
+            'full': 全网络微调 + 小学习率
+                - Phase 1: 训练顶层
+                - Phase 2: 解冻整个网络，用小学习率(1e-5)微调
+        epochs: 总训练轮数
+        batch_size: 批次大小
+        learning_rate: 初始学习率
+        fine_tune_learning_rate: 微调学习率
+        dropout_rate: Dropout率
+        image_size: 图像尺寸
+    
+    Returns:
+        包含训练结果的字典
+    """
+    config.ensure_dirs()
+    
+    timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
+    
+    data_loader = DataLoader(
+        image_size=image_size,
+        batch_size=batch_size
+    )
+    
+    safe_write("\nLoading training and validation data...")
+    train_generator, val_generator = data_loader.create_train_generator(
+        train_dir=train_dir,
+        validation_split=validation_split
+    )
+    
+    num_classes = data_loader.num_classes
+    safe_write(f"Number of classes: {num_classes}")
+    safe_write(f"Training samples: {train_generator.samples}")
+    safe_write(f"Validation samples: {val_generator.samples}")
+    
+    safe_write(f"\nBuilding model with base: {base_model}")
+    safe_write(f"Fine-tune strategy: {finetune_strategy}")
+    
+    dog_model = DogBreedModel(
+        input_shape=(*image_size, 3),
+        num_classes=num_classes,
+        learning_rate=learning_rate,
+        dropout_rate=dropout_rate
+    )
+    
+    model = dog_model.build_transfer_learning_model(base_model_name=base_model)
+    
+    model = dog_model.compile_model(model, learning_rate=learning_rate)
+    model.summary()
+    
     history = None
     
-    # 第一阶段训练（如果是迁移学习且需要微调）
-    if model_type == 'transfer' and finetune:
+    if finetune_strategy == 'none':
         safe_write("\n" + "="*50)
-        safe_write("Phase 1: Training top layers only")
+        safe_write("Training top layers only (no fine-tuning)")
         safe_write("="*50)
         
-        # 第一阶段训练 - 使用verbose=0，让自定义进度条工作
-        history_phase1 = model.fit(
-            train_generator,
-            epochs=epochs // 2,
-            validation_data=val_generator,
-            callbacks=callbacks,
-            verbose=0
-        )
+        callbacks, checkpoint_path, plot_path = create_callbacks(epochs, timestamp)
         
-        # 第二阶段：微调
-        safe_write("\n" + "="*50)
-        safe_write("Phase 2: Fine-tuning with lower learning rate")
-        safe_write("="*50)
-        
-        # 解冻基础模型的最后几层
-        dog_model.unfreeze_base_model(layers_to_unfreeze=finetune_layers)
-        
-        # 使用更低的学习率重新编译
-        model.compile(
-            optimizer=Adam(learning_rate=learning_rate / 10),
-            loss='categorical_crossentropy',
-            metrics=['accuracy', 'top_k_categorical_accuracy']
-        )
-        
-        # 第二阶段训练
-        history_phase2 = model.fit(
-            train_generator,
-            epochs=epochs,
-            initial_epoch=epochs // 2,
-            validation_data=val_generator,
-            callbacks=callbacks,
-            verbose=0
-        )
-        
-        # 合并训练历史
-        history = type('obj', (object,), {
-            'history': {
-                k: history_phase1.history.get(k, []) + history_phase2.history.get(k, [])
-                for k in set(list(history_phase1.history.keys()) + list(history_phase2.history.keys()))
-            }
-        })
-    else:
-        # 单阶段训练
-        safe_write("\nStarting training...")
         history = model.fit(
             train_generator,
             epochs=epochs,
@@ -489,19 +386,172 @@ def train_model(
             callbacks=callbacks,
             verbose=0
         )
+        
+    elif finetune_strategy == 'simple':
+        safe_write("\n" + "="*50)
+        safe_write("Simple fine-tuning strategy")
+        safe_write("="*50)
+        
+        phase1_epochs = epochs // 3
+        callbacks, checkpoint_path, plot_path = create_callbacks(epochs, timestamp)
+        
+        safe_write(f"\nPhase 1: Training top layers ({phase1_epochs} epochs)")
+        history_phase1 = model.fit(
+            train_generator,
+            epochs=phase1_epochs,
+            validation_data=val_generator,
+            callbacks=callbacks,
+            verbose=0
+        )
+        
+        safe_write(f"\nPhase 2: Fine-tuning last 20 layers")
+        dog_model.unfreeze_base_model(layers_to_unfreeze=20)
+        
+        model.compile(
+            optimizer=Adam(learning_rate=fine_tune_learning_rate),
+            loss='categorical_crossentropy',
+            metrics=['accuracy', 'top_k_categorical_accuracy']
+        )
+        
+        history_phase2 = model.fit(
+            train_generator,
+            epochs=epochs,
+            initial_epoch=phase1_epochs,
+            validation_data=val_generator,
+            callbacks=callbacks,
+            verbose=0
+        )
+        
+        history = type('obj', (object,), {
+            'history': {
+                k: history_phase1.history.get(k, []) + history_phase2.history.get(k, [])
+                for k in set(list(history_phase1.history.keys()) + list(history_phase2.history.keys()))
+            }
+        })
+        
+    elif finetune_strategy == 'progressive':
+        safe_write("\n" + "="*50)
+        safe_write("Progressive unfreezing strategy (Recommended)")
+        safe_write("="*50)
+        
+        phase1_epochs = epochs // 4
+        phase2_epochs = phase1_epochs + epochs // 4
+        phase3_epochs = epochs
+        
+        callbacks, checkpoint_path, plot_path = create_callbacks(epochs, timestamp)
+        
+        safe_write(f"\nPhase 1: Training top layers only ({phase1_epochs} epochs)")
+        history_phase1 = model.fit(
+            train_generator,
+            epochs=phase1_epochs,
+            validation_data=val_generator,
+            callbacks=callbacks,
+            verbose=0
+        )
+        
+        safe_write(f"\nPhase 2: Unfreezing block4 and fine-tuning ({phase2_epochs - phase1_epochs} epochs)")
+        dog_model.unfreeze_by_block(blocks_to_unfreeze=['block4'])
+        
+        model.compile(
+            optimizer=Adam(learning_rate=learning_rate / 10),
+            loss='categorical_crossentropy',
+            metrics=['accuracy', 'top_k_categorical_accuracy']
+        )
+        
+        history_phase2 = model.fit(
+            train_generator,
+            epochs=phase2_epochs,
+            initial_epoch=phase1_epochs,
+            validation_data=val_generator,
+            callbacks=callbacks,
+            verbose=0
+        )
+        
+        safe_write(f"\nPhase 3: Unfreezing block3 + block4 and fine-tuning ({phase3_epochs - phase2_epochs} epochs)")
+        dog_model.unfreeze_by_block(blocks_to_unfreeze=['block3', 'block4'])
+        
+        model.compile(
+            optimizer=Adam(learning_rate=fine_tune_learning_rate),
+            loss='categorical_crossentropy',
+            metrics=['accuracy', 'top_k_categorical_accuracy']
+        )
+        
+        history_phase3 = model.fit(
+            train_generator,
+            epochs=phase3_epochs,
+            initial_epoch=phase2_epochs,
+            validation_data=val_generator,
+            callbacks=callbacks,
+            verbose=0
+        )
+        
+        all_histories = [history_phase1, history_phase2, history_phase3]
+        all_keys = set()
+        for h in all_histories:
+            all_keys.update(h.history.keys())
+        
+        combined_history = {}
+        for key in all_keys:
+            combined_history[key] = []
+            for h in all_histories:
+                combined_history[key].extend(h.history.get(key, []))
+        
+        history = type('obj', (object,), {'history': combined_history})
+        
+    elif finetune_strategy == 'full':
+        safe_write("\n" + "="*50)
+        safe_write("Full network fine-tuning with small learning rate")
+        safe_write("="*50)
+        
+        phase1_epochs = epochs // 3
+        
+        callbacks, checkpoint_path, plot_path = create_callbacks(epochs, timestamp)
+        
+        safe_write(f"\nPhase 1: Training top layers only ({phase1_epochs} epochs)")
+        history_phase1 = model.fit(
+            train_generator,
+            epochs=phase1_epochs,
+            validation_data=val_generator,
+            callbacks=callbacks,
+            verbose=0
+        )
+        
+        safe_write(f"\nPhase 2: Unfreezing entire network with small LR ({fine_tune_learning_rate})")
+        dog_model.unfreeze_entire_model(learning_rate=fine_tune_learning_rate)
+        
+        model.compile(
+            optimizer=Adam(learning_rate=fine_tune_learning_rate),
+            loss='categorical_crossentropy',
+            metrics=['accuracy', 'top_k_categorical_accuracy']
+        )
+        
+        history_phase2 = model.fit(
+            train_generator,
+            epochs=epochs,
+            initial_epoch=phase1_epochs,
+            validation_data=val_generator,
+            callbacks=callbacks,
+            verbose=0
+        )
+        
+        history = type('obj', (object,), {
+            'history': {
+                k: history_phase1.history.get(k, []) + history_phase2.history.get(k, [])
+                for k in set(list(history_phase1.history.keys()) + list(history_phase2.history.keys()))
+            }
+        })
+        
+    else:
+        raise ValueError(f"Unknown fine-tune strategy: {finetune_strategy}")
     
-    # 保存最终模型
-    final_model_path = os.path.join(config.MODEL_DIR, f'model_{timestamp}.h5')
+    final_model_path = os.path.join(config.MODEL_DIR, f'model_{base_model}_{timestamp}.h5')
     dog_model.save_model(final_model_path)
     
-    # 同时保存为best_model.h5方便使用
     best_model_path = config.BEST_MODEL_PATH
     dog_model.save_model(best_model_path)
     
-    # 测试集评估结果
     test_results = None
     
-    # 在测试集上评估（如果有）
     if test_dir and os.path.exists(test_dir):
         safe_write("\nEvaluating on test set...")
         test_generator = data_loader.create_test_generator(test_dir=test_dir)
@@ -522,7 +572,6 @@ def train_model(
     safe_write(f"Final model saved to: {final_model_path}")
     safe_write(f"Best model saved to: {best_model_path}")
     
-    # 返回训练结果
     return {
         'final_model_path': final_model_path,
         'best_model_path': best_model_path,
@@ -531,17 +580,418 @@ def train_model(
         'timestamp': timestamp,
         'num_classes': num_classes,
         'history': history.history if hasattr(history, 'history') else None,
-        'test_results': test_results
+        'test_results': test_results,
+        'base_model': base_model,
+        'finetune_strategy': finetune_strategy
     }
+
+
+def train_ensemble_model(
+    train_dir: str = config.TRAIN_DIR,
+    test_dir: str = None,
+    validation_split: float = 0.2,
+    model_names: List[str] = None,
+    ensemble_method: str = 'average',
+    ensemble_weights: List[float] = None,
+    finetune_strategy: str = 'progressive',
+    epochs: int = config.EPOCHS,
+    batch_size: int = config.BATCH_SIZE,
+    learning_rate: float = config.LEARNING_RATE,
+    fine_tune_learning_rate: float = 1e-5,
+    dropout_rate: float = config.DROPOUT_RATE,
+    image_size: tuple = config.IMAGE_SIZE
+) -> Dict[str, Any]:
+    """
+    训练集成模型
+    
+    Args:
+        train_dir: 训练数据目录
+        test_dir: 测试数据目录
+        validation_split: 验证集比例
+        model_names: 要集成的模型名称列表
+            默认: ['efficientnetb3', 'swintiny', 'convnexttiny']
+        ensemble_method: 集成方法
+            'average': 平均集成
+            'weighted': 加权集成
+            'stacking': 堆叠集成
+        ensemble_weights: 加权集成时的权重
+        finetune_strategy: 微调策略
+            'none': 只训练顶层
+            'progressive': 逐层解冻
+            'full': 全网络微调
+        epochs: 总训练轮数
+        batch_size: 批次大小
+        learning_rate: 初始学习率
+        fine_tune_learning_rate: 微调学习率
+        dropout_rate: Dropout率
+        image_size: 图像尺寸
+    
+    Returns:
+        包含训练结果的字典
+    """
+    if model_names is None:
+        model_names = ['efficientnetb3', 'swintiny', 'convnexttiny']
+    
+    config.ensure_dirs()
+    
+    timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
+    
+    data_loader = DataLoader(
+        image_size=image_size,
+        batch_size=batch_size
+    )
+    
+    safe_write("\nLoading training and validation data...")
+    train_generator, val_generator = data_loader.create_train_generator(
+        train_dir=train_dir,
+        validation_split=validation_split
+    )
+    
+    num_classes = data_loader.num_classes
+    safe_write(f"Number of classes: {num_classes}")
+    safe_write(f"Training samples: {train_generator.samples}")
+    safe_write(f"Validation samples: {val_generator.samples}")
+    
+    safe_write(f"\nBuilding ensemble model with: {', '.join(model_names)}")
+    safe_write(f"Ensemble method: {ensemble_method}")
+    
+    ensemble = EnsembleModel(
+        input_shape=(*image_size, 3),
+        num_classes=num_classes,
+        model_names=model_names,
+        ensemble_method=ensemble_method,
+        weights=ensemble_weights,
+        dropout_rate=dropout_rate
+    )
+    
+    model = ensemble.build_ensemble_model()
+    
+    model = ensemble.compile_ensemble(learning_rate=learning_rate)
+    model.summary()
+    
+    history = None
+    
+    if finetune_strategy == 'none':
+        safe_write("\n" + "="*50)
+        safe_write("Training ensemble top layers only (no fine-tuning)")
+        safe_write("="*50)
+        
+        callbacks, checkpoint_path, plot_path = create_callbacks(epochs, timestamp)
+        
+        history = model.fit(
+            train_generator,
+            epochs=epochs,
+            validation_data=val_generator,
+            callbacks=callbacks,
+            verbose=0
+        )
+        
+    elif finetune_strategy == 'progressive':
+        safe_write("\n" + "="*50)
+        safe_write("Progressive unfreezing for ensemble")
+        safe_write("="*50)
+        
+        phase1_epochs = epochs // 4
+        phase2_epochs = phase1_epochs + epochs // 4
+        phase3_epochs = epochs
+        
+        callbacks, checkpoint_path, plot_path = create_callbacks(epochs, timestamp)
+        
+        safe_write(f"\nPhase 1: Training top layers only ({phase1_epochs} epochs)")
+        history_phase1 = model.fit(
+            train_generator,
+            epochs=phase1_epochs,
+            validation_data=val_generator,
+            callbacks=callbacks,
+            verbose=0
+        )
+        
+        safe_write(f"\nPhase 2: Unfreezing block4 for all sub-models")
+        ensemble.unfreeze_all_sub_models(blocks_to_unfreeze=['block4'])
+        
+        model.compile(
+            optimizer=Adam(learning_rate=learning_rate / 10),
+            loss='categorical_crossentropy',
+            metrics=['accuracy', 'top_k_categorical_accuracy']
+        )
+        
+        history_phase2 = model.fit(
+            train_generator,
+            epochs=phase2_epochs,
+            initial_epoch=phase1_epochs,
+            validation_data=val_generator,
+            callbacks=callbacks,
+            verbose=0
+        )
+        
+        safe_write(f"\nPhase 3: Unfreezing block3 + block4 for all sub-models")
+        ensemble.unfreeze_all_sub_models(blocks_to_unfreeze=['block3', 'block4'])
+        
+        model.compile(
+            optimizer=Adam(learning_rate=fine_tune_learning_rate),
+            loss='categorical_crossentropy',
+            metrics=['accuracy', 'top_k_categorical_accuracy']
+        )
+        
+        history_phase3 = model.fit(
+            train_generator,
+            epochs=phase3_epochs,
+            initial_epoch=phase2_epochs,
+            validation_data=val_generator,
+            callbacks=callbacks,
+            verbose=0
+        )
+        
+        all_histories = [history_phase1, history_phase2, history_phase3]
+        all_keys = set()
+        for h in all_histories:
+            all_keys.update(h.history.keys())
+        
+        combined_history = {}
+        for key in all_keys:
+            combined_history[key] = []
+            for h in all_histories:
+                combined_history[key].extend(h.history.get(key, []))
+        
+        history = type('obj', (object,), {'history': combined_history})
+        
+    elif finetune_strategy == 'full':
+        safe_write("\n" + "="*50)
+        safe_write("Full network fine-tuning for ensemble")
+        safe_write("="*50)
+        
+        phase1_epochs = epochs // 3
+        
+        callbacks, checkpoint_path, plot_path = create_callbacks(epochs, timestamp)
+        
+        safe_write(f"\nPhase 1: Training top layers only ({phase1_epochs} epochs)")
+        history_phase1 = model.fit(
+            train_generator,
+            epochs=phase1_epochs,
+            validation_data=val_generator,
+            callbacks=callbacks,
+            verbose=0
+        )
+        
+        safe_write(f"\nPhase 2: Unfreezing all sub-models with small LR")
+        for model_name in model_names:
+            if model_name in ensemble.base_models:
+                base_model = ensemble.base_models[model_name]
+                base_model.trainable = True
+                if model_name != 'swintiny':
+                    for layer in base_model.layers:
+                        layer.trainable = True
+        
+        model.compile(
+            optimizer=Adam(learning_rate=fine_tune_learning_rate),
+            loss='categorical_crossentropy',
+            metrics=['accuracy', 'top_k_categorical_accuracy']
+        )
+        
+        history_phase2 = model.fit(
+            train_generator,
+            epochs=epochs,
+            initial_epoch=phase1_epochs,
+            validation_data=val_generator,
+            callbacks=callbacks,
+            verbose=0
+        )
+        
+        history = type('obj', (object,), {
+            'history': {
+                k: history_phase1.history.get(k, []) + history_phase2.history.get(k, [])
+                for k in set(list(history_phase1.history.keys()) + list(history_phase2.history.keys()))
+            }
+        })
+    
+    else:
+        raise ValueError(f"Unknown fine-tune strategy: {finetune_strategy}")
+    
+    final_model_path = os.path.join(config.MODEL_DIR, f'ensemble_model_{timestamp}.h5')
+    ensemble.save_model(final_model_path)
+    
+    best_model_path = config.BEST_MODEL_PATH
+    ensemble.save_model(best_model_path)
+    
+    test_results = None
+    
+    if test_dir and os.path.exists(test_dir):
+        safe_write("\nEvaluating ensemble on test set...")
+        test_generator = data_loader.create_test_generator(test_dir=test_dir)
+        test_loss, test_acc, test_top5_acc = model.evaluate(test_generator, verbose=1)
+        test_results = {
+            'loss': test_loss,
+            'accuracy': test_acc,
+            'top5_accuracy': test_top5_acc
+        }
+        safe_write(f"\nEnsemble Test Results:")
+        safe_write(f"  Loss: {test_loss:.4f}")
+        safe_write(f"  Accuracy: {test_acc:.4f}")
+        safe_write(f"  Top-5 Accuracy: {test_top5_acc:.4f}")
+    
+    safe_write("\n" + "="*50)
+    safe_write("Ensemble Training completed!")
+    safe_write("="*50)
+    safe_write(f"Final ensemble model saved to: {final_model_path}")
+    safe_write(f"Best model saved to: {best_model_path}")
+    
+    return {
+        'final_model_path': final_model_path,
+        'best_model_path': best_model_path,
+        'checkpoint_path': checkpoint_path,
+        'plot_path': plot_path,
+        'timestamp': timestamp,
+        'num_classes': num_classes,
+        'history': history.history if hasattr(history, 'history') else None,
+        'test_results': test_results,
+        'model_names': model_names,
+        'ensemble_method': ensemble_method,
+        'finetune_strategy': finetune_strategy
+    }
+
+
+def train_model(
+    train_dir: str = config.TRAIN_DIR,
+    test_dir: str = None,
+    validation_split: float = 0.2,
+    model_type: str = 'transfer',
+    base_model: str = 'mobilenetv2',
+    finetune: bool = True,
+    finetune_layers: int = 20,
+    finetune_strategy: str = 'progressive',
+    epochs: int = config.EPOCHS,
+    batch_size: int = config.BATCH_SIZE,
+    learning_rate: float = config.LEARNING_RATE,
+    fine_tune_learning_rate: float = 1e-5,
+    dropout_rate: float = config.DROPOUT_RATE,
+    image_size: tuple = config.IMAGE_SIZE,
+    use_ensemble: bool = False,
+    ensemble_models: List[str] = None,
+    ensemble_method: str = 'average'
+) -> Dict[str, Any]:
+    """
+    统一的训练入口函数（兼容旧接口）
+    
+    Args:
+        train_dir: 训练数据目录
+        test_dir: 测试数据目录
+        validation_split: 验证集比例
+        model_type: 模型类型 ('custom' 或 'transfer')
+        base_model: 基础模型名称
+        finetune: 是否进行微调（旧接口）
+        finetune_layers: 微调层数（旧接口）
+        finetune_strategy: 新的微调策略
+        epochs: 训练轮数
+        batch_size: 批次大小
+        learning_rate: 学习率
+        fine_tune_learning_rate: 微调学习率
+        dropout_rate: Dropout率
+        image_size: 图像尺寸
+        use_ensemble: 是否使用集成模型
+        ensemble_models: 集成模型列表
+        ensemble_method: 集成方法
+    
+    Returns:
+        包含训练结果的字典
+    """
+    if use_ensemble:
+        return train_ensemble_model(
+            train_dir=train_dir,
+            test_dir=test_dir,
+            validation_split=validation_split,
+            model_names=ensemble_models,
+            ensemble_method=ensemble_method,
+            finetune_strategy=finetune_strategy,
+            epochs=epochs,
+            batch_size=batch_size,
+            learning_rate=learning_rate,
+            fine_tune_learning_rate=fine_tune_learning_rate,
+            dropout_rate=dropout_rate,
+            image_size=image_size
+        )
+    
+    if model_type == 'custom':
+        config.ensure_dirs()
+        
+        timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
+        
+        data_loader = DataLoader(
+            image_size=image_size,
+            batch_size=batch_size
+        )
+        
+        safe_write("\nLoading training and validation data...")
+        train_generator, val_generator = data_loader.create_train_generator(
+            train_dir=train_dir,
+            validation_split=validation_split
+        )
+        
+        num_classes = data_loader.num_classes
+        
+        dog_model = DogBreedModel(
+            input_shape=(*image_size, 3),
+            num_classes=num_classes,
+            learning_rate=learning_rate,
+            dropout_rate=dropout_rate
+        )
+        
+        model = dog_model.build_custom_cnn()
+        model = dog_model.compile_model(model)
+        
+        callbacks, checkpoint_path, plot_path = create_callbacks(epochs, timestamp)
+        
+        history = model.fit(
+            train_generator,
+            epochs=epochs,
+            validation_data=val_generator,
+            callbacks=callbacks,
+            verbose=0
+        )
+        
+        final_model_path = os.path.join(config.MODEL_DIR, f'custom_model_{timestamp}.h5')
+        dog_model.save_model(final_model_path)
+        best_model_path = config.BEST_MODEL_PATH
+        dog_model.save_model(best_model_path)
+        
+        return {
+            'final_model_path': final_model_path,
+            'best_model_path': best_model_path,
+            'checkpoint_path': checkpoint_path,
+            'plot_path': plot_path,
+            'timestamp': timestamp,
+            'num_classes': num_classes,
+            'history': history.history,
+            'test_results': None
+        }
+    
+    if not finetune:
+        finetune_strategy = 'none'
+    elif finetune_strategy == 'progressive' and finetune_layers > 0:
+        pass
+    else:
+        finetune_strategy = 'simple'
+    
+    return train_single_model(
+        train_dir=train_dir,
+        test_dir=test_dir,
+        validation_split=validation_split,
+        base_model=base_model,
+        finetune_strategy=finetune_strategy,
+        epochs=epochs,
+        batch_size=batch_size,
+        learning_rate=learning_rate,
+        fine_tune_learning_rate=fine_tune_learning_rate,
+        dropout_rate=dropout_rate,
+        image_size=image_size
+    )
 
 
 def main():
     """
-    命令行入口函数 - 仅用于直接运行train.py时使用
+    命令行入口函数
     """
     parser = argparse.ArgumentParser(description='Train a dog breed classification model')
     
-    # 数据参数
     parser.add_argument('--train_dir', type=str, default=config.TRAIN_DIR,
                         help='Directory containing training images')
     parser.add_argument('--test_dir', type=str, default=config.TEST_DIR,
@@ -549,45 +999,62 @@ def main():
     parser.add_argument('--validation_split', type=float, default=0.2,
                         help='Fraction of training data to use for validation')
     
-    # 模型参数
     parser.add_argument('--model_type', type=str, default='transfer',
                         choices=['custom', 'transfer'],
                         help='Type of model to use: custom CNN or transfer learning')
     parser.add_argument('--base_model', type=str, default='mobilenetv2',
-                        choices=['mobilenetv2', 'resnet50'],
+                        choices=['mobilenetv2', 'resnet50', 'efficientnetb3', 'convnexttiny', 'swintiny'],
                         help='Base model for transfer learning')
-    parser.add_argument('--finetune', action='store_true', default=True,
-                        help='Whether to fine-tune the transfer learning model')
-    parser.add_argument('--no-finetune', action='store_false', dest='finetune',
-                        help='Disable fine-tuning')
-    parser.add_argument('--finetune_layers', type=int, default=20,
-                        help='Number of layers to unfreeze for fine-tuning')
     
-    # 训练参数
+    parser.add_argument('--use_ensemble', action='store_true', default=False,
+                        help='Use ensemble model (EfficientNet-B3 + Swin-Tiny + ConvNeXt-Tiny)')
+    parser.add_argument('--ensemble_models', type=str, nargs='+',
+                        default=['efficientnetb3', 'swintiny', 'convnexttiny'],
+                        help='Models to include in ensemble')
+    parser.add_argument('--ensemble_method', type=str, default='average',
+                        choices=['average', 'weighted', 'stacking'],
+                        help='Ensemble method')
+    
+    parser.add_argument('--finetune_strategy', type=str, default='progressive',
+                        choices=['none', 'simple', 'progressive', 'full'],
+                        help='Fine-tuning strategy: '
+                             'none=no fine-tune, '
+                             'simple=unfreeze last N layers, '
+                             'progressive=unfreeze block4 then block3+block4, '
+                             'full=unfreeze entire network with small LR')
+    parser.add_argument('--finetune_layers', type=int, default=20,
+                        help='Number of layers to unfreeze for simple fine-tuning')
+    
     parser.add_argument('--epochs', type=int, default=config.EPOCHS,
                         help='Number of training epochs')
     parser.add_argument('--batch_size', type=int, default=config.BATCH_SIZE,
                         help='Batch size for training')
     parser.add_argument('--learning_rate', type=float, default=config.LEARNING_RATE,
                         help='Initial learning rate')
+    parser.add_argument('--fine_tune_learning_rate', type=float, default=1e-5,
+                        help='Learning rate for fine-tuning (default: 1e-5)')
     parser.add_argument('--dropout_rate', type=float, default=config.DROPOUT_RATE,
                         help='Dropout rate for regularization')
     
     args = parser.parse_args()
     
-    # 调用核心训练函数
     train_model(
         train_dir=args.train_dir,
         test_dir=args.test_dir,
         validation_split=args.validation_split,
         model_type=args.model_type,
         base_model=args.base_model,
-        finetune=args.finetune,
+        finetune=True,
         finetune_layers=args.finetune_layers,
+        finetune_strategy=args.finetune_strategy,
         epochs=args.epochs,
         batch_size=args.batch_size,
         learning_rate=args.learning_rate,
-        dropout_rate=args.dropout_rate
+        fine_tune_learning_rate=args.fine_tune_learning_rate,
+        dropout_rate=args.dropout_rate,
+        use_ensemble=args.use_ensemble,
+        ensemble_models=args.ensemble_models,
+        ensemble_method=args.ensemble_method
     )
 
 

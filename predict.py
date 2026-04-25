@@ -255,14 +255,14 @@ class Predictor:
         Returns:
             预处理后的图像数组
         """
-        from tensorflow.keras.applications.mobilenet_v2 import preprocess_input
+        from data_loader import get_preprocess_function
         
-        # 调整尺寸
+        preprocess_input = get_preprocess_function(config.PREPROCESSING_MODE)
+        
         img_pil = Image.fromarray(cropped_img)
         img_pil = img_pil.resize(self.image_size)
         img_array = np.array(img_pil)
         
-        # 扩展维度和预处理
         img_array = np.expand_dims(img_array, axis=0)
         img_array = preprocess_input(img_array)
         

@@ -21,6 +21,29 @@ EPOCHS = 50
 LEARNING_RATE = 0.0001
 DROPOUT_RATE = 0.5
 
+# 微调策略配置
+FINETUNE_STRATEGY = 'progressive'  # 可选: 'none', 'simple', 'progressive', 'full'
+FINE_TUNE_LEARNING_RATE = 1e-5  # 微调时使用的小学习率
+FINETUNE_LAYERS = 20  # simple策略时解冻的层数
+
+# 模型配置
+BASE_MODEL = 'mobilenetv2'  # 可选: 'mobilenetv2', 'resnet50', 'efficientnetb3', 'convnexttiny', 'swintiny'
+
+# 集成模型配置
+USE_ENSEMBLE = False
+ENSEMBLE_MODELS = ['efficientnetb3', 'swintiny', 'convnexttiny']
+ENSEMBLE_METHOD = 'average'  # 可选: 'average', 'weighted', 'stacking'
+ENSEMBLE_WEIGHTS = None  # 加权集成时的权重，例如 [0.4, 0.3, 0.3]
+
+# 预处理配置
+# 不同模型的预处理方式：
+# 'mobilenetv2': 像素值缩放到 [-1, 1]
+# 'resnet50': ImageNet 均值中心化
+# 'efficientnetb3': 像素值缩放到 [-1, 1] (与 MobileNetV2 相同)
+# 'convnexttiny': ImageNet 标准化 (均值和标准差)
+# 'swintiny': 像素值缩放到 [0, 1]
+PREPROCESSING_MODE = 'mobilenetv2'  # 默认使用 MobileNetV2 的预处理
+
 # 数据增强配置
 AUGMENTATION_PARAMS = {
     'rotation_range': 30,
