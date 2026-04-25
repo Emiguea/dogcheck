@@ -2,12 +2,13 @@ import os
 import argparse
 import numpy as np
 from datetime import datetime
-from typing import Dict, Any, Optional, List
+from typing import Dict, Any, Optional, List, Tuple
 from tensorflow.keras.callbacks import (
     ModelCheckpoint, EarlyStopping, ReduceLROnPlateau,
-    CSVLogger, Callback
+    CSVLogger, Callback, TensorBoard
 )
 from tensorflow.keras.optimizers import Adam
+from tensorflow.keras.models import Model
 from tqdm import tqdm
 
 import config
@@ -28,19 +29,164 @@ matplotlib.use('Agg')
 import matplotlib.pyplot as plt
 
 
+class Phase:
+    """
+    训练阶段信息
+    """
+    def __init__(self, 
+                 name: str,
+                 start_epoch: int,
+                 end_epoch: int,
+                 description: str = None):
+        self.name = name
+        self.start_epoch = start_epoch
+        self.end_epoch = end_epoch
+        self.description = description or name
+    
+    def __repr__(self):
+        return f"Phase({self.name}: {self.start_epoch}->{self.end_epoch})"
+
+
+class MultiPhaseHistory(Callback):
+    """
+    多阶段训练历史记录回调
+    
+    功能：
+    1. 跨多个训练阶段连续记录历史数据
+    2. 维护阶段边界索引
+    3. 提供统一的 history 接口
+    """
+    
+    def __init__(self, total_epochs: int = None):
+        super().__init__()
+        self.total_epochs = total_epochs
+        
+        self.phases: List[Phase] = []
+        self.current_phase: Optional[Phase] = None
+        
+        self.history = {
+            'loss': [],
+            'accuracy': [],
+            'top_k_categorical_accuracy': [],
+            'val_loss': [],
+            'val_accuracy': [],
+            'val_top_k_categorical_accuracy': []
+        }
+        
+        self._phase_epoch_offset = 0
+        self._global_epoch_counter = 0
+    
+    def start_phase(self, name: str, num_epochs: int, description: str = None):
+        """
+        开始一个新的训练阶段
+        
+        Args:
+            name: 阶段名称
+            num_epochs: 该阶段的 epoch 数量
+            description: 阶段描述
+        """
+        start_epoch = self._global_epoch_counter
+        end_epoch = start_epoch + num_epochs
+        
+        self.current_phase = Phase(
+            name=name,
+            start_epoch=start_epoch,
+            end_epoch=end_epoch,
+            description=description
+        )
+        self.phases.append(self.current_phase)
+        
+        self._phase_epoch_offset = 0
+        
+        safe_write(f"\n{'='*50}")
+        safe_write(f"Starting Phase: {self.current_phase.description}")
+        safe_write(f"Phase epochs: {num_epochs} (Global: {start_epoch+1} -> {end_epoch})")
+        safe_write("="*50)
+    
+    def on_epoch_end(self, epoch, logs=None):
+        """
+        每个 epoch 结束时调用
+        """
+        if logs is None:
+            logs = {}
+        
+        for key in self.history.keys():
+            if key in logs:
+                self.history[key].append(logs[key])
+        
+        self._phase_epoch_offset += 1
+        self._global_epoch_counter += 1
+    
+    def get_phase_boundaries(self) -> List[int]:
+        """
+        获取所有阶段的边界索引（用于绘图时的分割线）
+        
+        Returns:
+            阶段边界的全局 epoch 索引列表
+        """
+        boundaries = []
+        for phase in self.phases:
+            if phase.start_epoch > 0:
+                boundaries.append(phase.start_epoch)
+        return boundaries
+    
+    def get_phase_names(self) -> List[Tuple[int, str]]:
+        """
+        获取阶段名称及其起始位置
+        
+        Returns:
+            列表，包含 (起始epoch索引, 阶段名称)
+        """
+        return [(p.start_epoch, p.name) for p in self.phases]
+    
+    def to_keras_history(self):
+        """
+        转换为 Keras History 对象格式
+        
+        Returns:
+            具有 history 属性的对象，与 keras.callbacks.History 兼容
+        """
+        class KerasHistory:
+            def __init__(self, history_data):
+                self.history = history_data
+        
+        return KerasHistory(self.history.copy())
+    
+    def get_metric_at_epoch(self, metric: str, epoch: int) -> Optional[float]:
+        """
+        获取指定 epoch 的指标值
+        
+        Args:
+            metric: 指标名称
+            epoch: 全局 epoch 索引（从0开始）
+        
+        Returns:
+            指标值，如果不存在则返回 None
+        """
+        if metric not in self.history:
+            return None
+        if epoch < 0 or epoch >= len(self.history[metric]):
+            return None
+        return self.history[metric][epoch]
+
+
 class SimpleTrainingMonitor(Callback):
     """
     简单的训练监控回调 - 只做进度显示和数据收集
+    
+    支持多阶段训练，通过外部 MultiPhaseHistory 管理阶段信息
     """
     
     def __init__(
         self,
         total_epochs: int,
-        save_path: str = None
+        save_path: str = None,
+        multi_phase_history: MultiPhaseHistory = None
     ):
         super().__init__()
         self.total_epochs = total_epochs
         self.save_path = save_path
+        self.multi_phase_history = multi_phase_history
         
         self.pbar = None
         
@@ -132,6 +278,31 @@ class SimpleTrainingMonitor(Callback):
             
             epochs = range(1, len(self.train_loss) + 1)
             
+            phase_boundaries = []
+            phase_names = []
+            if self.multi_phase_history:
+                phase_boundaries = self.multi_phase_history.get_phase_boundaries()
+                phase_names = self.multi_phase_history.get_phase_names()
+            
+            colors = plt.cm.Set2(np.linspace(0, 0.8, len(phase_names) + 1))
+            
+            for i, ax in enumerate(axes):
+                if phase_boundaries:
+                    for j, boundary in enumerate(phase_boundaries):
+                        boundary_epoch = boundary + 1
+                        ax.axvline(x=boundary_epoch, color='gray', linestyle='--', 
+                                   alpha=0.7, linewidth=1.5)
+                
+                for j, (start_epoch, name) in enumerate(phase_names):
+                    start_pos = start_epoch + 0.5
+                    ax.axvspan(start_pos, start_pos + 0.3, 
+                              alpha=0.2, color=colors[j % len(colors)])
+                    
+                    ymin, ymax = ax.get_ylim()
+                    ax.text(start_pos + 0.15, ymin + (ymax - ymin) * 0.95,
+                           name, rotation=90, va='top', ha='center',
+                           fontsize=8, alpha=0.7)
+            
             ax = axes[0]
             if self.train_loss:
                 ax.plot(epochs, self.train_loss, 'b-', label='Training Loss', linewidth=2)
@@ -167,6 +338,15 @@ class SimpleTrainingMonitor(Callback):
             ax.grid(True, alpha=0.3)
             ax.set_ylim(0, 1)
             
+            if phase_names:
+                from matplotlib.lines import Line2D
+                legend_elements = [
+                    Line2D([0], [0], color='gray', linestyle='--', alpha=0.7, 
+                           label='Phase Boundary')
+                ]
+                axes[0].legend(handles=legend_elements + axes[0].get_legend_handles_labels()[0],
+                              loc='best')
+            
             fig.tight_layout()
             
             dpi = config.TRAIN_VISUALIZATION.get('dpi', 300)
@@ -192,57 +372,23 @@ class SimpleTrainingMonitor(Callback):
             self.save_final_plot()
 
 
-def plot_training_history(history, save_path: str = None):
-    """
-    绘制训练历史
-    """
-    fig, axes = plt.subplots(1, 3, figsize=(18, 5))
-    
-    axes[0].plot(history.history['accuracy'], label='Training Accuracy')
-    axes[0].plot(history.history['val_accuracy'], label='Validation Accuracy')
-    axes[0].set_title('Model Accuracy')
-    axes[0].set_xlabel('Epoch')
-    axes[0].set_ylabel('Accuracy')
-    axes[0].legend()
-    axes[0].grid(True)
-    
-    axes[1].plot(history.history['loss'], label='Training Loss')
-    axes[1].plot(history.history['val_loss'], label='Validation Loss')
-    axes[1].set_title('Model Loss')
-    axes[1].set_xlabel('Epoch')
-    axes[1].set_ylabel('Loss')
-    axes[1].legend()
-    axes[1].grid(True)
-    
-    if 'top_k_categorical_accuracy' in history.history:
-        axes[2].plot(history.history['top_k_categorical_accuracy'], label='Training Top-5 Accuracy')
-        axes[2].plot(history.history['val_top_k_categorical_accuracy'], label='Validation Top-5 Accuracy')
-        axes[2].set_title('Top-5 Accuracy')
-        axes[2].set_xlabel('Epoch')
-        axes[2].set_ylabel('Accuracy')
-        axes[2].legend()
-        axes[2].grid(True)
-    
-    plt.tight_layout()
-    
-    if save_path:
-        dpi = config.TRAIN_VISUALIZATION.get('dpi', 300)
-        plt.savefig(save_path, dpi=dpi, bbox_inches='tight')
-        safe_write(f"Training history plot saved to: {save_path}")
-    
-    plt.close()
-
-
-def create_callbacks(epochs: int, timestamp: str) -> List[Callback]:
+def create_callbacks(
+    epochs: int, 
+    timestamp: str,
+    multi_phase_history: MultiPhaseHistory = None,
+    use_tensorboard: bool = True
+) -> Tuple[List[Callback], str, str]:
     """
     创建训练回调函数
     
     Args:
         epochs: 总训练轮数
         timestamp: 时间戳
+        multi_phase_history: 多阶段历史记录（用于绘图）
+        use_tensorboard: 是否启用 TensorBoard
     
     Returns:
-        回调函数列表
+        (回调函数列表, checkpoint路径, plot路径)
     """
     callbacks = []
     
@@ -254,9 +400,13 @@ def create_callbacks(epochs: int, timestamp: str) -> List[Callback]:
     
     monitor_callback = SimpleTrainingMonitor(
         total_epochs=epochs,
-        save_path=plot_path
+        save_path=plot_path,
+        multi_phase_history=multi_phase_history
     )
     callbacks.append(monitor_callback)
+    
+    if multi_phase_history:
+        callbacks.append(multi_phase_history)
     
     checkpoint_path = os.path.join(config.MODEL_DIR, f'checkpoint_{timestamp}.h5')
     checkpoint = ModelCheckpoint(
@@ -290,6 +440,21 @@ def create_callbacks(epochs: int, timestamp: str) -> List[Callback]:
     )
     callbacks.append(csv_logger)
     
+    if use_tensorboard:
+        tensorboard_log_dir = os.path.join(config.MODEL_DIR, f'tensorboard_logs_{timestamp}')
+        os.makedirs(tensorboard_log_dir, exist_ok=True)
+        tensorboard = TensorBoard(
+            log_dir=tensorboard_log_dir,
+            histogram_freq=0,
+            write_graph=True,
+            write_images=False,
+            update_freq='epoch',
+            profile_batch=0
+        )
+        callbacks.append(tensorboard)
+        safe_write(f"TensorBoard logs will be saved to: {tensorboard_log_dir}")
+        safe_write(f"   To view: tensorboard --logdir={tensorboard_log_dir}")
+    
     return callbacks, checkpoint_path, plot_path
 
 
@@ -304,36 +469,13 @@ def train_single_model(
     learning_rate: float = config.LEARNING_RATE,
     fine_tune_learning_rate: float = 1e-5,
     dropout_rate: float = config.DROPOUT_RATE,
-    image_size: tuple = config.IMAGE_SIZE
+    image_size: tuple = config.IMAGE_SIZE,
+    use_tensorboard: bool = True
 ) -> Dict[str, Any]:
     """
     训练单个模型（支持逐层解冻和全网络微调）
     
-    Args:
-        train_dir: 训练数据目录
-        test_dir: 测试数据目录
-        validation_split: 验证集比例
-        base_model: 基础模型名称
-            支持: 'mobilenetv2', 'resnet50', 'efficientnetb3', 'convnexttiny', 'swintiny'
-        finetune_strategy: 微调策略
-            'none': 只训练顶层，不微调
-            'simple': 简单微调（解冻最后N层）
-            'progressive': 逐层解冻微调（推荐）
-                - Phase 1: 训练顶层
-                - Phase 2: 解冻 block4 微调
-                - Phase 3: 解冻 block3 + block4 微调
-            'full': 全网络微调 + 小学习率
-                - Phase 1: 训练顶层
-                - Phase 2: 解冻整个网络，用小学习率(1e-5)微调
-        epochs: 总训练轮数
-        batch_size: 批次大小
-        learning_rate: 初始学习率
-        fine_tune_learning_rate: 微调学习率
-        dropout_rate: Dropout率
-        image_size: 图像尺寸
-    
-    Returns:
-        包含训练结果的字典
+    使用 MultiPhaseHistory 管理多阶段训练历史
     """
     config.ensure_dirs()
     
@@ -341,7 +483,8 @@ def train_single_model(
     
     data_loader = DataLoader(
         image_size=image_size,
-        batch_size=batch_size
+        batch_size=batch_size,
+        preprocessing_mode=base_model
     )
     
     safe_write("\nLoading training and validation data...")
@@ -370,14 +513,18 @@ def train_single_model(
     model = dog_model.compile_model(model, learning_rate=learning_rate)
     model.summary()
     
-    history = None
+    multi_phase_history = MultiPhaseHistory(total_epochs=epochs)
     
     if finetune_strategy == 'none':
-        safe_write("\n" + "="*50)
-        safe_write("Training top layers only (no fine-tuning)")
-        safe_write("="*50)
+        multi_phase_history.start_phase(
+            name='Top-Only',
+            num_epochs=epochs,
+            description='Training top layers only (no fine-tuning)'
+        )
         
-        callbacks, checkpoint_path, plot_path = create_callbacks(epochs, timestamp)
+        callbacks, checkpoint_path, plot_path = create_callbacks(
+            epochs, timestamp, multi_phase_history, use_tensorboard
+        )
         
         history = model.fit(
             train_generator,
@@ -388,15 +535,20 @@ def train_single_model(
         )
         
     elif finetune_strategy == 'simple':
-        safe_write("\n" + "="*50)
-        safe_write("Simple fine-tuning strategy")
-        safe_write("="*50)
-        
         phase1_epochs = epochs // 3
-        callbacks, checkpoint_path, plot_path = create_callbacks(epochs, timestamp)
+        phase2_epochs = epochs - phase1_epochs
         
-        safe_write(f"\nPhase 1: Training top layers ({phase1_epochs} epochs)")
-        history_phase1 = model.fit(
+        multi_phase_history.start_phase(
+            name='Phase1-Top',
+            num_epochs=phase1_epochs,
+            description='Phase 1: Training top layers'
+        )
+        
+        callbacks, checkpoint_path, plot_path = create_callbacks(
+            epochs, timestamp, multi_phase_history, use_tensorboard
+        )
+        
+        model.fit(
             train_generator,
             epochs=phase1_epochs,
             validation_data=val_generator,
@@ -404,7 +556,12 @@ def train_single_model(
             verbose=0
         )
         
-        safe_write(f"\nPhase 2: Fine-tuning last 20 layers")
+        multi_phase_history.start_phase(
+            name='Phase2-Finetune',
+            num_epochs=phase2_epochs,
+            description=f'Phase 2: Fine-tuning last 20 layers (LR={fine_tune_learning_rate})'
+        )
+        
         dog_model.unfreeze_base_model(layers_to_unfreeze=20)
         
         model.compile(
@@ -413,7 +570,7 @@ def train_single_model(
             metrics=['accuracy', 'top_k_categorical_accuracy']
         )
         
-        history_phase2 = model.fit(
+        model.fit(
             train_generator,
             epochs=epochs,
             initial_epoch=phase1_epochs,
@@ -422,26 +579,22 @@ def train_single_model(
             verbose=0
         )
         
-        history = type('obj', (object,), {
-            'history': {
-                k: history_phase1.history.get(k, []) + history_phase2.history.get(k, [])
-                for k in set(list(history_phase1.history.keys()) + list(history_phase2.history.keys()))
-            }
-        })
-        
     elif finetune_strategy == 'progressive':
-        safe_write("\n" + "="*50)
-        safe_write("Progressive unfreezing strategy (Recommended)")
-        safe_write("="*50)
-        
         phase1_epochs = epochs // 4
         phase2_epochs = phase1_epochs + epochs // 4
         phase3_epochs = epochs
         
-        callbacks, checkpoint_path, plot_path = create_callbacks(epochs, timestamp)
+        multi_phase_history.start_phase(
+            name='Phase1-Top',
+            num_epochs=phase1_epochs,
+            description='Phase 1: Training top layers only'
+        )
         
-        safe_write(f"\nPhase 1: Training top layers only ({phase1_epochs} epochs)")
-        history_phase1 = model.fit(
+        callbacks, checkpoint_path, plot_path = create_callbacks(
+            epochs, timestamp, multi_phase_history, use_tensorboard
+        )
+        
+        model.fit(
             train_generator,
             epochs=phase1_epochs,
             validation_data=val_generator,
@@ -449,7 +602,12 @@ def train_single_model(
             verbose=0
         )
         
-        safe_write(f"\nPhase 2: Unfreezing block4 and fine-tuning ({phase2_epochs - phase1_epochs} epochs)")
+        multi_phase_history.start_phase(
+            name='Phase2-Block4',
+            num_epochs=phase2_epochs - phase1_epochs,
+            description=f'Phase 2: Unfreezing Block4 (LR={learning_rate/10})'
+        )
+        
         dog_model.unfreeze_by_block(blocks_to_unfreeze=['block4'])
         
         model.compile(
@@ -458,7 +616,7 @@ def train_single_model(
             metrics=['accuracy', 'top_k_categorical_accuracy']
         )
         
-        history_phase2 = model.fit(
+        model.fit(
             train_generator,
             epochs=phase2_epochs,
             initial_epoch=phase1_epochs,
@@ -467,7 +625,12 @@ def train_single_model(
             verbose=0
         )
         
-        safe_write(f"\nPhase 3: Unfreezing block3 + block4 and fine-tuning ({phase3_epochs - phase2_epochs} epochs)")
+        multi_phase_history.start_phase(
+            name='Phase3-Block3+4',
+            num_epochs=phase3_epochs - phase2_epochs,
+            description=f'Phase 3: Unfreezing Block3+Block4 (LR={fine_tune_learning_rate})'
+        )
+        
         dog_model.unfreeze_by_block(blocks_to_unfreeze=['block3', 'block4'])
         
         model.compile(
@@ -476,7 +639,7 @@ def train_single_model(
             metrics=['accuracy', 'top_k_categorical_accuracy']
         )
         
-        history_phase3 = model.fit(
+        model.fit(
             train_generator,
             epochs=phase3_epochs,
             initial_epoch=phase2_epochs,
@@ -485,30 +648,21 @@ def train_single_model(
             verbose=0
         )
         
-        all_histories = [history_phase1, history_phase2, history_phase3]
-        all_keys = set()
-        for h in all_histories:
-            all_keys.update(h.history.keys())
-        
-        combined_history = {}
-        for key in all_keys:
-            combined_history[key] = []
-            for h in all_histories:
-                combined_history[key].extend(h.history.get(key, []))
-        
-        history = type('obj', (object,), {'history': combined_history})
-        
     elif finetune_strategy == 'full':
-        safe_write("\n" + "="*50)
-        safe_write("Full network fine-tuning with small learning rate")
-        safe_write("="*50)
-        
         phase1_epochs = epochs // 3
+        phase2_epochs = epochs - phase1_epochs
         
-        callbacks, checkpoint_path, plot_path = create_callbacks(epochs, timestamp)
+        multi_phase_history.start_phase(
+            name='Phase1-Top',
+            num_epochs=phase1_epochs,
+            description='Phase 1: Training top layers only'
+        )
         
-        safe_write(f"\nPhase 1: Training top layers only ({phase1_epochs} epochs)")
-        history_phase1 = model.fit(
+        callbacks, checkpoint_path, plot_path = create_callbacks(
+            epochs, timestamp, multi_phase_history, use_tensorboard
+        )
+        
+        model.fit(
             train_generator,
             epochs=phase1_epochs,
             validation_data=val_generator,
@@ -516,7 +670,12 @@ def train_single_model(
             verbose=0
         )
         
-        safe_write(f"\nPhase 2: Unfreezing entire network with small LR ({fine_tune_learning_rate})")
+        multi_phase_history.start_phase(
+            name='Phase2-Full',
+            num_epochs=phase2_epochs,
+            description=f'Phase 2: Full network fine-tuning (LR={fine_tune_learning_rate})'
+        )
+        
         dog_model.unfreeze_entire_model(learning_rate=fine_tune_learning_rate)
         
         model.compile(
@@ -525,7 +684,7 @@ def train_single_model(
             metrics=['accuracy', 'top_k_categorical_accuracy']
         )
         
-        history_phase2 = model.fit(
+        model.fit(
             train_generator,
             epochs=epochs,
             initial_epoch=phase1_epochs,
@@ -533,13 +692,6 @@ def train_single_model(
             callbacks=callbacks,
             verbose=0
         )
-        
-        history = type('obj', (object,), {
-            'history': {
-                k: history_phase1.history.get(k, []) + history_phase2.history.get(k, [])
-                for k in set(list(history_phase1.history.keys()) + list(history_phase2.history.keys()))
-            }
-        })
         
     else:
         raise ValueError(f"Unknown fine-tune strategy: {finetune_strategy}")
@@ -579,7 +731,11 @@ def train_single_model(
         'plot_path': plot_path,
         'timestamp': timestamp,
         'num_classes': num_classes,
-        'history': history.history if hasattr(history, 'history') else None,
+        'history': multi_phase_history.history,
+        'phases': [
+            {'name': p.name, 'start_epoch': p.start_epoch, 'end_epoch': p.end_epoch}
+            for p in multi_phase_history.phases
+        ],
         'test_results': test_results,
         'base_model': base_model,
         'finetune_strategy': finetune_strategy
@@ -599,35 +755,13 @@ def train_ensemble_model(
     learning_rate: float = config.LEARNING_RATE,
     fine_tune_learning_rate: float = 1e-5,
     dropout_rate: float = config.DROPOUT_RATE,
-    image_size: tuple = config.IMAGE_SIZE
+    image_size: tuple = config.IMAGE_SIZE,
+    use_tensorboard: bool = True
 ) -> Dict[str, Any]:
     """
     训练集成模型
     
-    Args:
-        train_dir: 训练数据目录
-        test_dir: 测试数据目录
-        validation_split: 验证集比例
-        model_names: 要集成的模型名称列表
-            默认: ['efficientnetb3', 'swintiny', 'convnexttiny']
-        ensemble_method: 集成方法
-            'average': 平均集成
-            'weighted': 加权集成
-            'stacking': 堆叠集成
-        ensemble_weights: 加权集成时的权重
-        finetune_strategy: 微调策略
-            'none': 只训练顶层
-            'progressive': 逐层解冻
-            'full': 全网络微调
-        epochs: 总训练轮数
-        batch_size: 批次大小
-        learning_rate: 初始学习率
-        fine_tune_learning_rate: 微调学习率
-        dropout_rate: Dropout率
-        image_size: 图像尺寸
-    
-    Returns:
-        包含训练结果的字典
+    使用 MultiPhaseHistory 管理多阶段训练历史
     """
     if model_names is None:
         model_names = ['efficientnetb3', 'swintiny', 'convnexttiny']
@@ -636,9 +770,11 @@ def train_ensemble_model(
     
     timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
     
+    preprocessing_mode = model_names[0] if model_names else 'mobilenetv2'
     data_loader = DataLoader(
         image_size=image_size,
-        batch_size=batch_size
+        batch_size=batch_size,
+        preprocessing_mode=preprocessing_mode
     )
     
     safe_write("\nLoading training and validation data...")
@@ -669,16 +805,20 @@ def train_ensemble_model(
     model = ensemble.compile_ensemble(learning_rate=learning_rate)
     model.summary()
     
-    history = None
+    multi_phase_history = MultiPhaseHistory(total_epochs=epochs)
     
     if finetune_strategy == 'none':
-        safe_write("\n" + "="*50)
-        safe_write("Training ensemble top layers only (no fine-tuning)")
-        safe_write("="*50)
+        multi_phase_history.start_phase(
+            name='Ensemble-Top',
+            num_epochs=epochs,
+            description='Training ensemble top layers only'
+        )
         
-        callbacks, checkpoint_path, plot_path = create_callbacks(epochs, timestamp)
+        callbacks, checkpoint_path, plot_path = create_callbacks(
+            epochs, timestamp, multi_phase_history, use_tensorboard
+        )
         
-        history = model.fit(
+        model.fit(
             train_generator,
             epochs=epochs,
             validation_data=val_generator,
@@ -687,18 +827,21 @@ def train_ensemble_model(
         )
         
     elif finetune_strategy == 'progressive':
-        safe_write("\n" + "="*50)
-        safe_write("Progressive unfreezing for ensemble")
-        safe_write("="*50)
-        
         phase1_epochs = epochs // 4
         phase2_epochs = phase1_epochs + epochs // 4
         phase3_epochs = epochs
         
-        callbacks, checkpoint_path, plot_path = create_callbacks(epochs, timestamp)
+        multi_phase_history.start_phase(
+            name='Phase1-Top',
+            num_epochs=phase1_epochs,
+            description='Phase 1: Training ensemble top layers only'
+        )
         
-        safe_write(f"\nPhase 1: Training top layers only ({phase1_epochs} epochs)")
-        history_phase1 = model.fit(
+        callbacks, checkpoint_path, plot_path = create_callbacks(
+            epochs, timestamp, multi_phase_history, use_tensorboard
+        )
+        
+        model.fit(
             train_generator,
             epochs=phase1_epochs,
             validation_data=val_generator,
@@ -706,7 +849,12 @@ def train_ensemble_model(
             verbose=0
         )
         
-        safe_write(f"\nPhase 2: Unfreezing block4 for all sub-models")
+        multi_phase_history.start_phase(
+            name='Phase2-Block4',
+            num_epochs=phase2_epochs - phase1_epochs,
+            description=f'Phase 2: Unfreezing Block4 for all sub-models (LR={learning_rate/10})'
+        )
+        
         ensemble.unfreeze_all_sub_models(blocks_to_unfreeze=['block4'])
         
         model.compile(
@@ -715,7 +863,7 @@ def train_ensemble_model(
             metrics=['accuracy', 'top_k_categorical_accuracy']
         )
         
-        history_phase2 = model.fit(
+        model.fit(
             train_generator,
             epochs=phase2_epochs,
             initial_epoch=phase1_epochs,
@@ -724,7 +872,12 @@ def train_ensemble_model(
             verbose=0
         )
         
-        safe_write(f"\nPhase 3: Unfreezing block3 + block4 for all sub-models")
+        multi_phase_history.start_phase(
+            name='Phase3-Block3+4',
+            num_epochs=phase3_epochs - phase2_epochs,
+            description=f'Phase 3: Unfreezing Block3+Block4 (LR={fine_tune_learning_rate})'
+        )
+        
         ensemble.unfreeze_all_sub_models(blocks_to_unfreeze=['block3', 'block4'])
         
         model.compile(
@@ -733,7 +886,7 @@ def train_ensemble_model(
             metrics=['accuracy', 'top_k_categorical_accuracy']
         )
         
-        history_phase3 = model.fit(
+        model.fit(
             train_generator,
             epochs=phase3_epochs,
             initial_epoch=phase2_epochs,
@@ -742,30 +895,21 @@ def train_ensemble_model(
             verbose=0
         )
         
-        all_histories = [history_phase1, history_phase2, history_phase3]
-        all_keys = set()
-        for h in all_histories:
-            all_keys.update(h.history.keys())
-        
-        combined_history = {}
-        for key in all_keys:
-            combined_history[key] = []
-            for h in all_histories:
-                combined_history[key].extend(h.history.get(key, []))
-        
-        history = type('obj', (object,), {'history': combined_history})
-        
     elif finetune_strategy == 'full':
-        safe_write("\n" + "="*50)
-        safe_write("Full network fine-tuning for ensemble")
-        safe_write("="*50)
-        
         phase1_epochs = epochs // 3
+        phase2_epochs = epochs - phase1_epochs
         
-        callbacks, checkpoint_path, plot_path = create_callbacks(epochs, timestamp)
+        multi_phase_history.start_phase(
+            name='Phase1-Top',
+            num_epochs=phase1_epochs,
+            description='Phase 1: Training ensemble top layers only'
+        )
         
-        safe_write(f"\nPhase 1: Training top layers only ({phase1_epochs} epochs)")
-        history_phase1 = model.fit(
+        callbacks, checkpoint_path, plot_path = create_callbacks(
+            epochs, timestamp, multi_phase_history, use_tensorboard
+        )
+        
+        model.fit(
             train_generator,
             epochs=phase1_epochs,
             validation_data=val_generator,
@@ -773,7 +917,12 @@ def train_ensemble_model(
             verbose=0
         )
         
-        safe_write(f"\nPhase 2: Unfreezing all sub-models with small LR")
+        multi_phase_history.start_phase(
+            name='Phase2-Full',
+            num_epochs=phase2_epochs,
+            description=f'Phase 2: Full network fine-tuning (LR={fine_tune_learning_rate})'
+        )
+        
         for model_name in model_names:
             if model_name in ensemble.base_models:
                 base_model = ensemble.base_models[model_name]
@@ -788,7 +937,7 @@ def train_ensemble_model(
             metrics=['accuracy', 'top_k_categorical_accuracy']
         )
         
-        history_phase2 = model.fit(
+        model.fit(
             train_generator,
             epochs=epochs,
             initial_epoch=phase1_epochs,
@@ -796,13 +945,6 @@ def train_ensemble_model(
             callbacks=callbacks,
             verbose=0
         )
-        
-        history = type('obj', (object,), {
-            'history': {
-                k: history_phase1.history.get(k, []) + history_phase2.history.get(k, [])
-                for k in set(list(history_phase1.history.keys()) + list(history_phase2.history.keys()))
-            }
-        })
     
     else:
         raise ValueError(f"Unknown fine-tune strategy: {finetune_strategy}")
@@ -842,7 +984,11 @@ def train_ensemble_model(
         'plot_path': plot_path,
         'timestamp': timestamp,
         'num_classes': num_classes,
-        'history': history.history if hasattr(history, 'history') else None,
+        'history': multi_phase_history.history,
+        'phases': [
+            {'name': p.name, 'start_epoch': p.start_epoch, 'end_epoch': p.end_epoch}
+            for p in multi_phase_history.phases
+        ],
         'test_results': test_results,
         'model_names': model_names,
         'ensemble_method': ensemble_method,
@@ -867,32 +1013,11 @@ def train_model(
     image_size: tuple = config.IMAGE_SIZE,
     use_ensemble: bool = False,
     ensemble_models: List[str] = None,
-    ensemble_method: str = 'average'
+    ensemble_method: str = 'average',
+    use_tensorboard: bool = True
 ) -> Dict[str, Any]:
     """
     统一的训练入口函数（兼容旧接口）
-    
-    Args:
-        train_dir: 训练数据目录
-        test_dir: 测试数据目录
-        validation_split: 验证集比例
-        model_type: 模型类型 ('custom' 或 'transfer')
-        base_model: 基础模型名称
-        finetune: 是否进行微调（旧接口）
-        finetune_layers: 微调层数（旧接口）
-        finetune_strategy: 新的微调策略
-        epochs: 训练轮数
-        batch_size: 批次大小
-        learning_rate: 学习率
-        fine_tune_learning_rate: 微调学习率
-        dropout_rate: Dropout率
-        image_size: 图像尺寸
-        use_ensemble: 是否使用集成模型
-        ensemble_models: 集成模型列表
-        ensemble_method: 集成方法
-    
-    Returns:
-        包含训练结果的字典
     """
     if use_ensemble:
         return train_ensemble_model(
@@ -907,7 +1032,8 @@ def train_model(
             learning_rate=learning_rate,
             fine_tune_learning_rate=fine_tune_learning_rate,
             dropout_rate=dropout_rate,
-            image_size=image_size
+            image_size=image_size,
+            use_tensorboard=use_tensorboard
         )
     
     if model_type == 'custom':
@@ -938,7 +1064,16 @@ def train_model(
         model = dog_model.build_custom_cnn()
         model = dog_model.compile_model(model)
         
-        callbacks, checkpoint_path, plot_path = create_callbacks(epochs, timestamp)
+        multi_phase_history = MultiPhaseHistory(total_epochs=epochs)
+        multi_phase_history.start_phase(
+            name='Custom-CNN',
+            num_epochs=epochs,
+            description='Training custom CNN model'
+        )
+        
+        callbacks, checkpoint_path, plot_path = create_callbacks(
+            epochs, timestamp, multi_phase_history, use_tensorboard
+        )
         
         history = model.fit(
             train_generator,
@@ -960,7 +1095,11 @@ def train_model(
             'plot_path': plot_path,
             'timestamp': timestamp,
             'num_classes': num_classes,
-            'history': history.history,
+            'history': multi_phase_history.history,
+            'phases': [
+                {'name': p.name, 'start_epoch': p.start_epoch, 'end_epoch': p.end_epoch}
+                for p in multi_phase_history.phases
+            ],
             'test_results': None
         }
     
@@ -982,7 +1121,8 @@ def train_model(
         learning_rate=learning_rate,
         fine_tune_learning_rate=fine_tune_learning_rate,
         dropout_rate=dropout_rate,
-        image_size=image_size
+        image_size=image_size,
+        use_tensorboard=use_tensorboard
     )
 
 
@@ -1036,6 +1176,10 @@ def main():
     parser.add_argument('--dropout_rate', type=float, default=config.DROPOUT_RATE,
                         help='Dropout rate for regularization')
     
+    parser.add_argument('--no_tensorboard', action='store_false', dest='use_tensorboard',
+                        help='Disable TensorBoard logging')
+    parser.set_defaults(use_tensorboard=True)
+    
     args = parser.parse_args()
     
     train_model(
@@ -1054,7 +1198,8 @@ def main():
         dropout_rate=args.dropout_rate,
         use_ensemble=args.use_ensemble,
         ensemble_models=args.ensemble_models,
-        ensemble_method=args.ensemble_method
+        ensemble_method=args.ensemble_method,
+        use_tensorboard=args.use_tensorboard
     )
 
 
